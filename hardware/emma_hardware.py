@@ -19,8 +19,23 @@ from serial.tools import list_ports
 
 from config.settings import EmmaSettings, load_settings
 
-SUPPORTED_COMMANDS = frozenset({"PING", "LED_ON", "LED_OFF", "STOP", "SERVO_STATUS"})
+SUPPORTED_COMMANDS = frozenset(
+    {
+        "PING",
+        "LED_ON",
+        "LED_OFF",
+        "STOP",
+        "SERVO_STATUS",
+        "ULTRASONIC_INIT",
+        "READ_DISTANCE",
+        "SENSOR_STATUS",
+        "I2C_SCAN",
+        "DISPLAY_CLEAR",
+    }
+)
+DISPLAY_FIELD_KEYS = frozenset({"CONN", "DIST", "WARN", "SERVO", "MODE"})
 _SERVO_ID_PATTERN = re.compile(r"^[A-Z0-9_]{1,15}$")
+_DISPLAY_ADDR_PATTERN = re.compile(r"^0X(3C|3D)$")
 READY_PREFIX = "READY:"
 
 
@@ -117,7 +132,61 @@ def validate_command(command: str) -> str:
             )
         return normalized
 
-    supported_list = ", ".join(sorted(SUPPORTED_COMMANDS | {"SERVO_INIT", "SERVO_MOVE", "SERVO_STOP"}))
+    if verb == "ULTRASONIC_INIT" and len(parts) == 3:
+        try:
+            trig_pin, echo_pin = int(parts[1]), int(parts[2])
+        except ValueError as exc:
+            raise ArduinoCommandError("ULTRASONIC_INIT pins must be integers.") from exc
+        if not (2 <= trig_pin <= 19) or not (2 <= echo_pin <= 19):
+            raise ArduinoCommandError(
+                "Ultrasonic pins must be between 2 and 19 (pins 0 and 1 are reserved for USB serial)."
+            )
+        if trig_pin == echo_pin:
+            raise ArduinoCommandError("Ultrasonic TRIG and ECHO pins must be different.")
+        return normalized
+
+    if verb == "DISPLAY_INIT" and len(parts) == 2:
+        addr = parts[1]
+        if not _DISPLAY_ADDR_PATTERN.match(addr):
+            raise ArduinoCommandError(
+                f"Invalid I2C OLED address '{addr}'. Supported addresses: 0x3C, 0x3D."
+            )
+        return normalized
+
+    if verb == "DISPLAY_FIELD" and len(parts) >= 3:
+        field_key = parts[1]
+        if field_key not in DISPLAY_FIELD_KEYS:
+            keys_str = ", ".join(sorted(DISPLAY_FIELD_KEYS))
+            raise ArduinoCommandError(
+                f"Unsupported display field '{field_key}'. Allowed fields: {keys_str}."
+            )
+        # Preserve original case of value text after field key while sanitizing whitespace.
+        raw_trimmed = " ".join(command.strip().split())
+        raw_parts = raw_trimmed.split(" ", 2)
+        value_text = raw_parts[2] if len(raw_parts) == 3 else ""
+        if not value_text or len(value_text) > 20:
+            raise ArduinoCommandError(
+                "DISPLAY_FIELD value must be 1 to 20 printable characters."
+            )
+        if not all(32 <= ord(ch) <= 126 for ch in value_text):
+            raise ArduinoCommandError(
+                "DISPLAY_FIELD value must contain only printable ASCII characters."
+            )
+        return f"DISPLAY_FIELD {field_key} {value_text}"
+
+    supported_list = ", ".join(
+        sorted(
+            SUPPORTED_COMMANDS
+            | {
+                "SERVO_INIT",
+                "SERVO_MOVE",
+                "SERVO_STOP",
+                "ULTRASONIC_INIT",
+                "DISPLAY_INIT",
+                "DISPLAY_FIELD",
+            }
+        )
+    )
     raise ArduinoCommandError(
         f"Unsupported or malformed command '{normalized}'. Supported commands: {supported_list}."
     )
@@ -361,3 +430,33 @@ class EmmaHardware:
     def stop(self) -> str:
         """Send emergency STOP to Arduino and enter safe idle state."""
         return emergency_stop(self._connection, timeout=self.timeout)
+
+    def read_ultrasonic_distance(self) -> float:
+        """Request one HC-SR04 distance reading (in cm) through USB serial."""
+        reply = self.send_command("READ_DISTANCE")
+        if not reply.startswith("OK:DISTANCE:"):
+            raise ArduinoCommandError(
+                f"Unexpected READ_DISTANCE response from Arduino: '{reply}'."
+            )
+        try:
+            return float(reply.split(":", 2)[2])
+        except (IndexError, ValueError) as exc:
+            raise ArduinoCommandError(
+                f"Malformed distance value in Arduino response: '{reply}'."
+            ) from exc
+
+    def update_display_field(self, key: str, value: str) -> str:
+        """Send a single validated display field update to the OLED."""
+        return self.send_command(f"DISPLAY_FIELD {key} {value}")
+
+    def scan_i2c_addresses(self) -> List[str]:
+        """Scan the Arduino I2C bus (A4/A5) and return detected hex addresses."""
+        reply = self.send_command("I2C_SCAN")
+        if not reply.startswith("OK:I2C_SCAN:"):
+            raise ArduinoCommandError(
+                f"Unexpected I2C_SCAN response from Arduino: '{reply}'."
+            )
+        payload = reply.split(":", 2)[2].strip().upper()
+        if not payload or payload == "NONE":
+            return []
+        return ["0x" + item[2:] if item.startswith("0X") else item for item in payload.split(",") if item.strip()]

@@ -1,30 +1,162 @@
 """High-level validated movement coordinator for EMMA AI Humanoid Robot.
 
 Phase 7: Wraps `ServoController` with strictly whitelisted safe movements
-(for example, centering to neutral or running a small unloaded test sweep).
-Never accepts arbitrary free-form or AI-generated text as hardware commands.
+(centering to neutral or running a small unloaded test sweep).
+
+Phase 9 (Part B & D): Adds configurable multi-servo humanoid actions
+(`move_left_hand`, `move_right_hand`, `look_left`, `look_right`,
+`return_to_neutral`, `stop_all_movements`), prevents conflicting simultaneous
+movements, verifies Arduino connection before moving, and ensures STOP
+immediately overrides any active movement.
 """
 
 from __future__ import annotations
 
-from typing import Any, Callable, Dict, Optional
+import threading
+from dataclasses import dataclass
+from typing import Any, Callable, Dict, List, Optional
 
+from config.settings import EmmaSettings, load_settings
+from hardware.emma_hardware import ArduinoConnectionError
 from hardware.servo_controller import (
+    ServoConfig,
     ServoController,
+    ServoControllerError,
     ServoValidationError,
     get_servo_status,
     move_servo_smoothly,
     stop_all_servos,
 )
 
-SUPPORTED_MOVEMENTS = frozenset({"neutral", "test_sweep", "stop"})
+LEFT_HAND_ID = "LEFT_HAND"
+RIGHT_HAND_ID = "RIGHT_HAND"
+HEAD_ID = "HEAD"
+
+SUPPORTED_MOVEMENTS = frozenset(
+    {
+        "neutral",
+        "test_sweep",
+        "stop",
+        "move_left_hand",
+        "move_right_hand",
+        "look_left",
+        "look_right",
+        "return_to_neutral",
+        "wave_hello",
+    }
+)
+
+
+class MovementConflictError(ServoControllerError):
+    """Raised when a movement is requested while another movement is in progress."""
+
+
+@dataclass(frozen=True)
+class JointMovementTargets:
+    """Configurable target angles and speed for EMMA's 3-servo setup."""
+
+    left_hand_angle: int = 120
+    right_hand_angle: int = 60
+    head_left_angle: int = 120
+    head_right_angle: int = 60
+    speed_deg_per_sec: float = 30.0
+    timeout_seconds: float = 5.0
+    step_size: int = 2
+
+    @classmethod
+    def from_settings(cls, settings: EmmaSettings) -> "JointMovementTargets":
+        """Build configurable joint targets from `EmmaSettings`."""
+        return cls(
+            left_hand_angle=settings.left_hand_active_angle,
+            right_hand_angle=settings.right_hand_active_angle,
+            head_left_angle=settings.head_left_angle,
+            head_right_angle=settings.head_right_angle,
+            speed_deg_per_sec=settings.servo_default_speed,
+            timeout_seconds=settings.servo_move_timeout_seconds,
+        )
+
+
+def build_joint_servo_configs(settings: Optional[EmmaSettings] = None) -> List[ServoConfig]:
+    """Build ServoConfig entries only for joints with explicitly configured pins."""
+    cfg = settings if settings is not None else load_settings()
+    configs: List[ServoConfig] = []
+
+    if cfg.left_hand_pin is not None:
+        configs.append(
+            ServoConfig(
+                servo_id=LEFT_HAND_ID,
+                pin=cfg.left_hand_pin,
+                min_angle=cfg.left_hand_min_angle,
+                max_angle=cfg.left_hand_max_angle,
+                neutral_angle=cfg.left_hand_neutral_angle,
+                default_speed_deg_per_sec=cfg.servo_default_speed,
+            )
+        )
+    if cfg.right_hand_pin is not None:
+        configs.append(
+            ServoConfig(
+                servo_id=RIGHT_HAND_ID,
+                pin=cfg.right_hand_pin,
+                min_angle=cfg.right_hand_min_angle,
+                max_angle=cfg.right_hand_max_angle,
+                neutral_angle=cfg.right_hand_neutral_angle,
+                default_speed_deg_per_sec=cfg.servo_default_speed,
+            )
+        )
+    if cfg.head_pin is not None:
+        configs.append(
+            ServoConfig(
+                servo_id=HEAD_ID,
+                pin=cfg.head_pin,
+                min_angle=cfg.head_min_angle,
+                max_angle=cfg.head_max_angle,
+                neutral_angle=cfg.head_neutral_angle,
+                default_speed_deg_per_sec=cfg.servo_default_speed,
+            )
+        )
+    return configs
 
 
 class MovementController:
     """Coordinates safe, named servo movement sequences."""
 
-    def __init__(self, servo_controller: ServoController) -> None:
+    def __init__(
+        self,
+        servo_controller: ServoController,
+        settings: Optional[EmmaSettings] = None,
+        targets: Optional[JointMovementTargets] = None,
+    ) -> None:
         self.servo_controller = servo_controller
+        self.settings = settings if settings is not None else servo_controller.settings
+        self.targets = (
+            targets
+            if targets is not None
+            else JointMovementTargets.from_settings(self.settings)
+        )
+        self._move_lock = threading.Lock()
+        self._stop_requested = False
+
+    def _ensure_connected(self) -> None:
+        """Stop immediately and raise if Arduino USB serial is disconnected."""
+        if not self.servo_controller.hardware.is_connected:
+            raise ArduinoConnectionError(
+                "Arduino is disconnected. Movement commands cannot be sent."
+            )
+
+    def _acquire_movement_lock(self) -> None:
+        """Prevent conflicting movements from running simultaneously."""
+        if not self._move_lock.acquire(blocking=False):
+            raise MovementConflictError(
+                "Another movement is already in progress. Wait or issue STOP first."
+            )
+
+    def _should_abort(self, extra_check: Optional[Callable[[], bool]] = None) -> bool:
+        """Return True if STOP was requested or caller abort check triggered."""
+        if self._stop_requested or self.servo_controller.emergency_stopped:
+            return True
+        if extra_check is not None and extra_check():
+            return True
+        return False
 
     def _resolve_servo_id(self, servo_id: Optional[str] = None) -> str:
         """Select the explicit servo_id or the single configured servo."""
@@ -38,18 +170,164 @@ class MovementController:
             )
         return next(iter(servos.keys()))
 
+    def _move_joint(
+        self,
+        servo_id: str,
+        target_angle: int,
+        speed_deg_per_sec: Optional[float] = None,
+        timeout_seconds: Optional[float] = None,
+        check_stop_fn: Optional[Callable[[], bool]] = None,
+    ) -> Dict[str, Any]:
+        """Safely move one named joint within configured bounds under lock."""
+        self._ensure_connected()
+        self._acquire_movement_lock()
+        try:
+            self._stop_requested = False
+            return move_servo_smoothly(
+                self.servo_controller,
+                servo_id=servo_id,
+                target_angle=target_angle,
+                speed_deg_per_sec=(
+                    speed_deg_per_sec
+                    if speed_deg_per_sec is not None
+                    else self.targets.speed_deg_per_sec
+                ),
+                step_size=self.targets.step_size,
+                timeout_seconds=(
+                    timeout_seconds
+                    if timeout_seconds is not None
+                    else self.targets.timeout_seconds
+                ),
+                check_stop_fn=lambda: self._should_abort(check_stop_fn),
+            )
+        finally:
+            self._move_lock.release()
+
+    def move_left_hand(
+        self,
+        angle: Optional[int] = None,
+        speed_deg_per_sec: Optional[float] = None,
+        timeout_seconds: Optional[float] = None,
+        check_stop_fn: Optional[Callable[[], bool]] = None,
+    ) -> Dict[str, Any]:
+        """Move EMMA's left-hand servo to the configured or requested angle."""
+        target = angle if angle is not None else self.targets.left_hand_angle
+        return self._move_joint(
+            LEFT_HAND_ID,
+            target_angle=target,
+            speed_deg_per_sec=speed_deg_per_sec,
+            timeout_seconds=timeout_seconds,
+            check_stop_fn=check_stop_fn,
+        )
+
+    def move_right_hand(
+        self,
+        angle: Optional[int] = None,
+        speed_deg_per_sec: Optional[float] = None,
+        timeout_seconds: Optional[float] = None,
+        check_stop_fn: Optional[Callable[[], bool]] = None,
+    ) -> Dict[str, Any]:
+        """Move EMMA's right-hand servo to the configured or requested angle."""
+        target = angle if angle is not None else self.targets.right_hand_angle
+        return self._move_joint(
+            RIGHT_HAND_ID,
+            target_angle=target,
+            speed_deg_per_sec=speed_deg_per_sec,
+            timeout_seconds=timeout_seconds,
+            check_stop_fn=check_stop_fn,
+        )
+
+    def look_left(
+        self,
+        angle: Optional[int] = None,
+        speed_deg_per_sec: Optional[float] = None,
+        timeout_seconds: Optional[float] = None,
+        check_stop_fn: Optional[Callable[[], bool]] = None,
+    ) -> Dict[str, Any]:
+        """Turn EMMA's head servo to the configured left angle."""
+        target = angle if angle is not None else self.targets.head_left_angle
+        return self._move_joint(
+            HEAD_ID,
+            target_angle=target,
+            speed_deg_per_sec=speed_deg_per_sec,
+            timeout_seconds=timeout_seconds,
+            check_stop_fn=check_stop_fn,
+        )
+
+    def look_right(
+        self,
+        angle: Optional[int] = None,
+        speed_deg_per_sec: Optional[float] = None,
+        timeout_seconds: Optional[float] = None,
+        check_stop_fn: Optional[Callable[[], bool]] = None,
+    ) -> Dict[str, Any]:
+        """Turn EMMA's head servo to the configured right angle."""
+        target = angle if angle is not None else self.targets.head_right_angle
+        return self._move_joint(
+            HEAD_ID,
+            target_angle=target,
+            speed_deg_per_sec=speed_deg_per_sec,
+            timeout_seconds=timeout_seconds,
+            check_stop_fn=check_stop_fn,
+        )
+
+    def return_to_neutral(
+        self,
+        speed_deg_per_sec: Optional[float] = None,
+        timeout_seconds: Optional[float] = None,
+        check_stop_fn: Optional[Callable[[], bool]] = None,
+    ) -> Dict[str, Any]:
+        """Smoothly return all initialized servos to their configured neutral angles."""
+        self._ensure_connected()
+        status = get_servo_status(self.servo_controller)
+        servos = status.get("servos", {})
+        if not servos:
+            raise ServoValidationError(
+                "No servos are initialized. Call initialize_servos() first."
+            )
+
+        self._acquire_movement_lock()
+        try:
+            self._stop_requested = False
+            results: Dict[str, Any] = {}
+            for sid, info in servos.items():
+                results[sid] = move_servo_smoothly(
+                    self.servo_controller,
+                    servo_id=sid,
+                    target_angle=int(info["neutral_angle"]),
+                    speed_deg_per_sec=(
+                        speed_deg_per_sec
+                        if speed_deg_per_sec is not None
+                        else self.targets.speed_deg_per_sec
+                    ),
+                    step_size=self.targets.step_size,
+                    timeout_seconds=(
+                        timeout_seconds
+                        if timeout_seconds is not None
+                        else self.targets.timeout_seconds
+                    ),
+                    check_stop_fn=lambda: self._should_abort(check_stop_fn),
+                )
+            return results
+        finally:
+            self._move_lock.release()
+
+    def stop_all_movements(self) -> str:
+        """Emergency STOP: interrupt any movement and detach all servos immediately."""
+        self._stop_requested = True
+        return stop_all_servos(self.servo_controller)
+
     def move_to_neutral(
         self,
         servo_id: Optional[str] = None,
         speed_deg_per_sec: Optional[float] = None,
         timeout_seconds: Optional[float] = None,
     ) -> Dict[str, Any]:
-        """Smoothly return the target servo to its configured neutral angle."""
+        """Smoothly return one target servo to its configured neutral angle."""
         target_id = self._resolve_servo_id(servo_id)
         info = get_servo_status(self.servo_controller, servo_id=target_id)["servo"]
-        return move_servo_smoothly(
-            self.servo_controller,
-            servo_id=target_id,
+        return self._move_joint(
+            target_id,
             target_angle=int(info["neutral_angle"]),
             speed_deg_per_sec=speed_deg_per_sec,
             timeout_seconds=timeout_seconds,
@@ -68,6 +346,7 @@ class MovementController:
         if isinstance(delta_degrees, bool) or not isinstance(delta_degrees, int) or delta_degrees <= 0:
             raise ServoValidationError("delta_degrees must be a positive integer.")
 
+        self._ensure_connected()
         target_id = self._resolve_servo_id(servo_id)
         info = get_servo_status(self.servo_controller, servo_id=target_id)["servo"]
         min_a = int(info["min_angle"])
@@ -77,22 +356,98 @@ class MovementController:
         low_target = max(min_a, neutral - delta_degrees)
         high_target = min(max_a, neutral + delta_degrees)
 
-        for angle in (low_target, high_target, neutral):
-            move_servo_smoothly(
-                self.servo_controller,
-                servo_id=target_id,
-                target_angle=angle,
-                speed_deg_per_sec=speed_deg_per_sec,
-                step_size=step_size,
-                timeout_seconds=timeout_seconds,
-                check_stop_fn=check_stop_fn,
+        self._acquire_movement_lock()
+        try:
+            self._stop_requested = False
+            for angle in (low_target, high_target, neutral):
+                move_servo_smoothly(
+                    self.servo_controller,
+                    servo_id=target_id,
+                    target_angle=angle,
+                    speed_deg_per_sec=speed_deg_per_sec,
+                    step_size=step_size,
+                    timeout_seconds=timeout_seconds,
+                    check_stop_fn=lambda: self._should_abort(check_stop_fn),
+                )
+        finally:
+            self._move_lock.release()
+
+        return get_servo_status(self.servo_controller, servo_id=target_id)
+
+    def wave_hello(
+        self,
+        servo_id: Optional[str] = None,
+        waves: int = 2,
+        speed_deg_per_sec: Optional[float] = None,
+        timeout_seconds: Optional[float] = None,
+        check_stop_fn: Optional[Callable[[], bool]] = None,
+    ) -> Dict[str, Any]:
+        """Perform a friendly hand wave within safe limits and return to neutral."""
+        if isinstance(waves, bool) or not isinstance(waves, int) or waves < 1 or waves > 4:
+            raise ServoValidationError("waves must be an integer between 1 and 4.")
+
+        self._ensure_connected()
+        status = get_servo_status(self.servo_controller)
+        servos = status.get("servos", {})
+        if not servos:
+            raise ServoValidationError(
+                "No servos are initialized. Call initialize_servos() first."
             )
+
+        if servo_id is not None:
+            target_id = servo_id
+        elif LEFT_HAND_ID in servos:
+            target_id = LEFT_HAND_ID
+        elif RIGHT_HAND_ID in servos:
+            target_id = RIGHT_HAND_ID
+        else:
+            target_id = self._resolve_servo_id(None)
+
+        info = get_servo_status(self.servo_controller, servo_id=target_id)["servo"]
+        min_a = int(info["min_angle"])
+        max_a = int(info["max_angle"])
+        neutral = int(info["neutral_angle"])
+
+        if target_id == LEFT_HAND_ID:
+            active = max(min_a, min(max_a, self.targets.left_hand_angle))
+        elif target_id == RIGHT_HAND_ID:
+            active = max(min_a, min(max_a, self.targets.right_hand_angle))
+        else:
+            active = min(max_a, neutral + 20)
+            if active == neutral:
+                active = max(min_a, neutral - 20)
+
+        move_speed = (
+            speed_deg_per_sec
+            if speed_deg_per_sec is not None
+            else max(self.targets.speed_deg_per_sec, 45.0)
+        )
+        move_timeout = (
+            timeout_seconds if timeout_seconds is not None else self.targets.timeout_seconds
+        )
+
+        self._acquire_movement_lock()
+        try:
+            self._stop_requested = False
+            for _ in range(waves):
+                for angle in (active, neutral):
+                    move_servo_smoothly(
+                        self.servo_controller,
+                        servo_id=target_id,
+                        target_angle=angle,
+                        speed_deg_per_sec=move_speed,
+                        step_size=self.targets.step_size,
+                        timeout_seconds=move_timeout,
+                        check_stop_fn=lambda: self._should_abort(check_stop_fn),
+                    )
+        finally:
+            self._move_lock.release()
 
         return get_servo_status(self.servo_controller, servo_id=target_id)
 
     def emergency_stop(self) -> str:
         """Immediately halt and detach all servos."""
-        return stop_all_servos(self.servo_controller)
+        return self.stop_all_movements()
 
     def execute_named_movement(
         self,
@@ -110,11 +465,79 @@ class MovementController:
             )
 
         if cleaned == "stop":
-            return self.emergency_stop()
+            return self.stop_all_movements()
         if cleaned == "neutral":
             return self.move_to_neutral(servo_id=servo_id)
+        if cleaned == "return_to_neutral":
+            return self.return_to_neutral()
+        if cleaned == "move_left_hand":
+            return self.move_left_hand()
+        if cleaned == "move_right_hand":
+            return self.move_right_hand()
+        if cleaned == "look_left":
+            return self.look_left()
+        if cleaned == "look_right":
+            return self.look_right()
+        if cleaned == "wave_hello":
+            return self.wave_hello(servo_id=servo_id)
         return self.perform_safe_test_sweep(servo_id=servo_id)
 
     def get_movement_status(self) -> Dict[str, Any]:
         """Return current servo and emergency-stop status."""
         return get_servo_status(self.servo_controller)
+
+
+# ---------------------------------------------------------------------------
+# Module-level convenience functions (matching Phase 9 public API)
+# ---------------------------------------------------------------------------
+
+
+def move_left_hand(
+    controller: MovementController,
+    angle: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Move EMMA's left hand via the given MovementController."""
+    return controller.move_left_hand(angle=angle)
+
+
+def move_right_hand(
+    controller: MovementController,
+    angle: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Move EMMA's right hand via the given MovementController."""
+    return controller.move_right_hand(angle=angle)
+
+
+def look_left(
+    controller: MovementController,
+    angle: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Turn EMMA's head left via the given MovementController."""
+    return controller.look_left(angle=angle)
+
+
+def look_right(
+    controller: MovementController,
+    angle: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Turn EMMA's head right via the given MovementController."""
+    return controller.look_right(angle=angle)
+
+
+def return_to_neutral(controller: MovementController) -> Dict[str, Any]:
+    """Return all initialized joints to their configured neutral angles."""
+    return controller.return_to_neutral()
+
+
+def stop_all_movements(controller: MovementController) -> str:
+    """Emergency STOP all movements immediately."""
+    return controller.stop_all_movements()
+
+
+def wave_hello(
+    controller: MovementController,
+    servo_id: Optional[str] = None,
+    waves: int = 2,
+) -> Dict[str, Any]:
+    """Perform a friendly hand wave via the given MovementController."""
+    return controller.wave_hello(servo_id=servo_id, waves=waves)

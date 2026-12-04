@@ -39,6 +39,13 @@ def test_load_settings_defaults_without_env(tmp_path: Path, monkeypatch: pytest.
         "ARDUINO_BAUD_RATE",
         "CAMERA_INDEX",
         "EMMA_DEBUG",
+        "SERVO_DEFAULT_PIN",
+        "LEFT_HAND_PIN",
+        "RIGHT_HAND_PIN",
+        "HEAD_PIN",
+        "ULTRASONIC_TRIG_PIN",
+        "ULTRASONIC_ECHO_PIN",
+        "OLED_I2C_ADDRESS",
     ):
         monkeypatch.delenv(key, raising=False)
 
@@ -62,6 +69,14 @@ def test_load_settings_defaults_without_env(tmp_path: Path, monkeypatch: pytest.
     assert settings.servo_neutral_angle == 90
     assert settings.servo_default_speed == 30.0
     assert settings.servo_move_timeout_seconds == 5.0
+    assert settings.left_hand_pin is None
+    assert settings.right_hand_pin is None
+    assert settings.head_pin is None
+    assert settings.ultrasonic_trig_pin is None
+    assert settings.ultrasonic_echo_pin is None
+    assert settings.ultrasonic_obstacle_cm == 25.0
+    assert settings.ultrasonic_timeout_ms == 25
+    assert settings.oled_i2c_address is None
     assert settings.camera_index == 0
     assert settings.face_recognition_threshold == 0.78
     assert settings.debug is False
@@ -106,5 +121,12 @@ def test_load_settings_from_env_and_hides_api_key(
         "ARDUINO_BAUD_RATE",
         "CAMERA_INDEX",
         "EMMA_DEBUG",
+        "SERVO_DEFAULT_PIN",
+        "LEFT_HAND_PIN",
+        "RIGHT_HAND_PIN",
+        "HEAD_PIN",
+        "ULTRASONIC_TRIG_PIN",
+        "ULTRASONIC_ECHO_PIN",
+        "OLED_I2C_ADDRESS",
     ):
         monkeypatch.delenv(key, raising=False)

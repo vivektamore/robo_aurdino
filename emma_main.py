@@ -1,17 +1,23 @@
-"""Main entry point for EMMA AI Humanoid Robot (Phase 3 + Phase 4).
+"""Main entry point for EMMA AI Humanoid Robot (Phases 3–10 Complete Integration).
 
-Runs a modular conversation loop:
+Runs a safe modular loop:
 1. Listen to the user (microphone speech-to-text, or typed text fallback).
-2. Check for an exit command such as "stop Emma".
-3. Send the user's message to EMMA's brain (with local memory context/commands).
-4. Speak EMMA's response through the laptop speakers (and print to console).
-5. Save a concise local conversation summary when exiting.
+2. Check STOP / exit commands first (priority over normal AI conversation).
+3. Route allowlisted physical/sensor/status voice intents through validated
+   MovementController / SensorController / DisplayController modules (when
+   hardware is enabled and connected).
+4. Update EMMA's local emotion state and optionally run a single-snapshot
+   camera check when `--enable-vision` is requested (never moving servos
+   automatically on startup or on unknown faces).
+5. Route general conversation & memory requests to EmmaBrain (OpenAI replies
+   are NEVER executed as hardware commands).
+6. Support `--check` to run a full subsystem readiness diagnostic.
 """
 
 from __future__ import annotations
 
 import argparse
-from typing import Optional, Sequence
+from typing import Any, Optional, Sequence
 
 from ai.emma_brain import (
     EmmaBrain,
@@ -19,7 +25,37 @@ from ai.emma_brain import (
     EmmaBrainError,
 )
 from config.settings import EmmaSettings, load_settings
+from emotion.emma_emotion import EmmaEmotion
+from gestures.emma_gestures import (
+    VoiceIntent,
+    recognize_voice_intent,
+    validate_voice_intent,
+)
+from hardware.display_controller import DisplayController, DisplayControllerError
+from hardware.emma_hardware import (
+    ArduinoConnectionError,
+    ArduinoHardwareError,
+    EmmaHardware,
+)
+from hardware.movement_controller import (
+    MovementConflictError,
+    MovementController,
+    build_joint_servo_configs,
+)
+from hardware.sensor_controller import (
+    SensorController,
+    SensorControllerError,
+)
+from hardware.servo_controller import (
+    ServoController,
+    ServoControllerError,
+    ServoEmergencyStopError,
+    ServoTimeoutError,
+)
 from memory.emma_memory import EmmaMemory
+from vision.emma_vision import EmmaVisionError, load_face_detector
+from vision.face_detection import recognize_single_snapshot
+from vision.face_recognition import list_registered_faces
 from voice.emma_voice import (
     EmmaVoice,
     EmmaVoiceError,
@@ -27,10 +63,300 @@ from voice.emma_voice import (
 )
 
 
+class EmmaCommandDispatcher:
+    """Safely routes allowlisted voice intents to EMMA's hardware controllers."""
+
+    def __init__(
+        self,
+        hardware: Optional[EmmaHardware] = None,
+        servo_controller: Optional[ServoController] = None,
+        movement_controller: Optional[MovementController] = None,
+        sensor_controller: Optional[SensorController] = None,
+        display_controller: Optional[DisplayController] = None,
+        emotion: Optional[EmmaEmotion] = None,
+    ) -> None:
+        self.hardware = hardware
+        self.servo_controller = servo_controller
+        self.movement_controller = movement_controller
+        self.sensor_controller = sensor_controller
+        self.display_controller = display_controller
+        self.emotion = emotion if emotion is not None else EmmaEmotion()
+
+    def _is_connected(self) -> bool:
+        return bool(self.hardware is not None and self.hardware.is_connected)
+
+    def _safe_update_display(self, **kwargs: Any) -> None:
+        """Update OLED differentially when initialized; ignore display faults safely."""
+        if self.display_controller is None:
+            return
+        if not self.display_controller.get_display_status().get("initialized"):
+            return
+        try:
+            self.display_controller.update_status(**kwargs)
+        except (DisplayControllerError, ArduinoHardwareError):
+            pass
+
+    def emergency_stop(self) -> str:
+        """Immediately halt all servos if hardware is connected."""
+        self.emotion.set_emotion("alert", "Emergency STOP triggered")
+        if self.movement_controller is not None and self._is_connected():
+            try:
+                self.movement_controller.stop_all_movements()
+                self._safe_update_display(
+                    connection_status="ONLINE",
+                    servo_status="STOPPED",
+                    operating_mode="SAFE_STOP",
+                )
+                return "Emergency stop activated. All movements stopped."
+            except ArduinoHardwareError as exc:
+                self._safe_update_display(
+                    connection_status="DISCONNECTED",
+                    servo_status="STOPPED",
+                    operating_mode="ERR_CONN",
+                )
+                return f"Emergency stop sent, but Arduino reported a connection error: {exc}"
+        return "Emergency stop active. No hardware is currently connected."
+
+    def handle_intent(self, intent: VoiceIntent) -> str:
+        """Execute a validated VoiceIntent and return a spoken confirmation string."""
+        intent_name = validate_voice_intent(intent)
+
+        if intent_name == "STOP":
+            return self.emergency_stop()
+
+        if intent_name == "CHECK_STATUS":
+            return self._handle_check_status()
+
+        if intent_name == "CHECK_DISTANCE":
+            return self._handle_check_distance()
+
+        if not self._is_connected() or self.movement_controller is None:
+            self._safe_update_display(connection_status="OFFLINE", operating_mode="NO_HW")
+            return "Arduino is not connected. Movement commands cannot be executed."
+
+        try:
+            if intent_name == "MOVE_LEFT_HAND":
+                state = self.movement_controller.move_left_hand()
+                msg = f"Moved left hand to {state['current_angle']} degrees."
+            elif intent_name == "MOVE_RIGHT_HAND":
+                state = self.movement_controller.move_right_hand()
+                msg = f"Moved right hand to {state['current_angle']} degrees."
+            elif intent_name == "LOOK_LEFT":
+                state = self.movement_controller.look_left()
+                msg = f"Turned head left to {state['current_angle']} degrees."
+            elif intent_name == "LOOK_RIGHT":
+                state = self.movement_controller.look_right()
+                msg = f"Turned head right to {state['current_angle']} degrees."
+            elif intent_name == "RETURN_TO_NEUTRAL":
+                results = self.movement_controller.return_to_neutral()
+                count = len(results)
+                msg = f"Returned {count} joint(s) to neutral position."
+            elif intent_name == "WAVE_HELLO":
+                state = self.movement_controller.wave_hello()
+                servo_name = state.get("servo", {}).get("servo_id", "hand")
+                self.emotion.set_emotion("happy", "Friendly hello wave")
+                msg = f"Hello! Nice to see you. Waved {servo_name.lower().replace('_', ' ')}."
+            else:
+                return f"Command '{intent_name}' is not supported."
+
+            mode_label = "WAVE_HELLO" if intent_name == "WAVE_HELLO" else "VOICE_CTRL"
+            self._safe_update_display(
+                connection_status="ONLINE",
+                servo_controller_status=self.movement_controller.get_movement_status(),
+                operating_mode=mode_label,
+            )
+            return msg
+
+        except ArduinoConnectionError as exc:
+            self._safe_update_display(
+                connection_status="OFFLINE",
+                servo_status="DISCONNECTED",
+                operating_mode="ERR_CONN",
+            )
+            return f"Arduino disconnected. Stopped movement commands: {exc}"
+        except MovementConflictError:
+            return "Another movement is still running. Please wait or say stop."
+        except ServoEmergencyStopError:
+            return "Movement is blocked because emergency stop is active."
+        except ServoTimeoutError as exc:
+            return f"Movement timed out safely: {exc}"
+        except (ServoControllerError, ArduinoHardwareError) as exc:
+            return f"Could not complete movement: {exc}"
+
+    def _handle_check_distance(self) -> str:
+        """Read HC-SR04 distance without treating invalid readings as clear."""
+        if not self._is_connected() or self.sensor_controller is None:
+            return "Arduino or ultrasonic sensor is not connected. I cannot confirm the area is clear."
+
+        try:
+            dist_cm = self.sensor_controller.read_distance()
+            obstacle = self.sensor_controller.is_obstacle_detected(distance_cm=dist_cm)
+            self.emotion.update_from_sensor(obstacle_detected=obstacle, valid_reading=True)
+            self._safe_update_display(
+                connection_status="ONLINE",
+                distance_cm=dist_cm,
+                obstacle_warning=obstacle,
+                operating_mode="SCAN_DIST",
+            )
+            if obstacle:
+                return f"Obstacle detected at {dist_cm:.1f} centimetres."
+            return f"Distance is {dist_cm:.1f} centimetres. No obstacle within warning range."
+        except (SensorControllerError, ArduinoHardwareError) as exc:
+            self.emotion.update_from_sensor(obstacle_detected=True, valid_reading=False)
+            self._safe_update_display(
+                operating_mode="SENSOR_ERR",
+            )
+            return (
+                f"Ultrasonic reading is invalid or timed out ({exc}). "
+                "I cannot confirm the area is clear."
+            )
+
+    def _handle_check_status(self) -> str:
+        """Summarize current hardware, servo, and sensor state."""
+        connected = self._is_connected()
+        conn_text = "connected" if connected else "not connected"
+
+        servo_summary = "servos not initialized"
+        if self.movement_controller is not None:
+            st = self.movement_controller.get_movement_status()
+            if st.get("emergency_stopped"):
+                servo_summary = "emergency stop active"
+            elif st.get("servos"):
+                servo_summary = f"{len(st['servos'])} servo(s) ready"
+
+        dist_summary = "no distance reading yet"
+        if self.sensor_controller is not None:
+            sst = self.sensor_controller.get_sensor_status()
+            if sst.get("last_distance_cm") is not None:
+                dist_summary = f"last distance {sst['last_distance_cm']:.1f} centimetres"
+            elif sst.get("last_error"):
+                dist_summary = "last sensor reading invalid"
+
+        self._safe_update_display(
+            connection_status="ONLINE" if connected else "OFFLINE",
+            operating_mode="STATUS",
+        )
+        return (
+            f"Arduino is {conn_text}, {servo_summary}, {dist_summary}, "
+            f"mood is {self.emotion.current_emotion}."
+        )
+
+    def react_to_hand_gesture(
+        self,
+        recognized_names: Optional[Sequence[str]] = None,
+    ) -> str:
+        """Respond to a detected camera hand wave with a greeting and safe hand wave."""
+        greeting_target = ", ".join(recognized_names) if recognized_names else ""
+        greeting_prefix = f"Hello, {greeting_target}! " if greeting_target else "Hello! "
+
+        if (
+            self.servo_controller is not None
+            and self.servo_controller.emergency_stopped
+        ):
+            return f"{greeting_prefix}Emergency stop is active, keeping hands still."
+
+        self.emotion.set_emotion("happy", "User waved at camera")
+
+        if not self._is_connected() or self.movement_controller is None:
+            self._safe_update_display(connection_status="OFFLINE", operating_mode="WAVE_NOHW")
+            return f"{greeting_prefix}I see your hand wave!"
+
+        try:
+            self.movement_controller.wave_hello()
+            self._safe_update_display(
+                connection_status="ONLINE",
+                servo_controller_status=self.movement_controller.get_movement_status(),
+                operating_mode="WAVE_HELLO",
+            )
+            return f"{greeting_prefix}Nice to see your wave!"
+        except ServoEmergencyStopError:
+            return f"{greeting_prefix}Movement stopped by emergency stop."
+        except (MovementConflictError, ServoTimeoutError, ServoControllerError, ArduinoHardwareError) as exc:
+            return f"{greeting_prefix}I saw your wave, but could not move my hand: {exc}"
+
+    def handle_user_input(self, user_text: str) -> Optional[str]:
+        """Return a handled hardware/status response, or None for normal AI chat."""
+        intent = recognize_voice_intent(user_text)
+        if intent is None:
+            return None
+        return self.handle_intent(intent)
+
+
+def setup_hardware_dispatcher(
+    settings: EmmaSettings,
+    enable_hardware: bool = False,
+) -> EmmaCommandDispatcher:
+    """Optionally initialize Arduino hardware without moving any servos on startup."""
+    if not enable_hardware:
+        return EmmaCommandDispatcher()
+
+    hw = EmmaHardware(settings=settings)
+    servo_ctrl = ServoController(hardware=hw, settings=settings)
+    mover = MovementController(servo_controller=servo_ctrl, settings=settings)
+    sensor = SensorController(hardware=hw, settings=settings)
+    display = DisplayController(hardware=hw, settings=settings)
+
+    try:
+        hw.connect()
+        hw.ping()
+        print(f"[Hardware] Connected to Arduino on {settings.arduino_port} (PING -> PONG).")
+    except ArduinoHardwareError as exc:
+        print(f"[Hardware Warning] Could not connect to Arduino: {exc}")
+        return EmmaCommandDispatcher(
+            hardware=hw,
+            servo_controller=servo_ctrl,
+            movement_controller=mover,
+            sensor_controller=sensor,
+            display_controller=display,
+        )
+
+    joint_configs = build_joint_servo_configs(settings)
+    if joint_configs:
+        try:
+            servo_ctrl.initialize_servos(joint_configs)
+            print(
+                "[Hardware] Initialized configured joints at neutral (no automatic sweep): "
+                + ", ".join(cfg.servo_id for cfg in joint_configs)
+            )
+        except ArduinoHardwareError as exc:
+            print(f"[Hardware Warning] Servo initialization skipped: {exc}")
+    else:
+        print("[Hardware] No servo pins configured (LEFT_HAND_PIN/RIGHT_HAND_PIN/HEAD_PIN blank).")
+
+    if settings.ultrasonic_trig_pin is not None and settings.ultrasonic_echo_pin is not None:
+        try:
+            sensor.initialize_ultrasonic()
+            print(
+                f"[Hardware] Ultrasonic initialized (TRIG={settings.ultrasonic_trig_pin}, "
+                f"ECHO={settings.ultrasonic_echo_pin})."
+            )
+        except ArduinoHardwareError as exc:
+            print(f"[Hardware Warning] Ultrasonic initialization skipped: {exc}")
+
+    try:
+        display.initialize_display()
+        display.update_status(
+            connection_status="ONLINE",
+            servo_controller_status=mover.get_movement_status(),
+            operating_mode="READY",
+        )
+        print("[Hardware] OLED display initialized.")
+    except (DisplayControllerError, ArduinoHardwareError) as exc:
+        print(f"[Hardware Warning] OLED initialization skipped: {exc}")
+
+    return EmmaCommandDispatcher(
+        hardware=hw,
+        servo_controller=servo_ctrl,
+        movement_controller=mover,
+        sensor_controller=sensor,
+        display_controller=display,
+    )
+
+
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
-    """Parse command-line flags for selecting voice or text conversation mode."""
+    """Parse command-line flags for selecting mode and hardware connection."""
     parser = argparse.ArgumentParser(
-        description="Run EMMA AI conversational voice assistant (Phase 3)."
+        description="Run EMMA AI conversational & voice-controlled assistant (Phase 9)."
     )
     parser.add_argument(
         "--mode",
@@ -41,15 +367,104 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
             "'voice' requires microphone, 'text' uses keyboard input only."
         ),
     )
+    parser.add_argument(
+        "--enable-hardware",
+        action="store_true",
+        help="Opt-in to connect to Arduino hardware (disabled by default for safety).",
+    )
+    parser.add_argument(
+        "--enable-vision",
+        action="store_true",
+        help="Opt-in to run an initial built-in camera face check (never triggers movement).",
+    )
+    parser.add_argument(
+        "--gesture-vision",
+        action="store_true",
+        help="Opt-in to run live camera hand-wave detection so EMMA waves back and says hello.",
+    )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Run a step-by-step system health check across all modules and exit.",
+    )
     return parser.parse_args(argv)
+
+
+def run_system_check(
+    settings: Optional[EmmaSettings] = None,
+    enable_hardware: bool = False,
+    enable_vision: bool = False,
+) -> int:
+    """Verify every EMMA subsystem and print a readable readiness summary."""
+    cfg = settings if settings is not None else load_settings()
+    print("=== EMMA AI ROBOT — SYSTEM HEALTH CHECK (PHASE 10) ===")
+
+    # 1. Config & OpenAI key
+    print(f"[1/6] Config & .env: {'PASS' if cfg.has_openai_api_key() else 'WARN (OPENAI_API_KEY not set)'}")
+
+    # 2. Memory
+    mem = EmmaMemory()
+    memories = mem.retrieve_memories()
+    print(f"[2/6] Local Memory: PASS ({len(memories)} saved memory item(s))")
+
+    # 3. Emotion & Voice Intents
+    emo = EmmaEmotion()
+    sample_intent = recognize_voice_intent("emergency stop")
+    print(
+        f"[3/6] Emotion & Intents: PASS (emotion={emo.current_emotion}, "
+        f"STOP intent={sample_intent.intent if sample_intent else 'NONE'})"
+    )
+
+    # 4. Voice (TTS / Mic)
+    voice = EmmaVoice(settings=cfg)
+    mic_ok = voice.is_microphone_available()
+    print(f"[4/6] Voice Module: PASS (microphone detected={mic_ok}, text fallback available)")
+
+    # 5. Vision
+    try:
+        detector = load_face_detector()
+        profiles = list_registered_faces()
+        vision_msg = (
+            f"PASS (Haar detector={not detector.empty()}, "
+            f"registered profiles={len(profiles)})"
+        )
+        if enable_vision:
+            snap = recognize_single_snapshot(camera_index=cfg.camera_index)
+            vision_msg += (
+                f" | live snapshot faces={snap['face_count']}, "
+                f"recognized={snap['recognized_names']}"
+            )
+    except EmmaVisionError as exc:
+        vision_msg = f"WARN ({exc})"
+    print(f"[5/6] Vision Module: {vision_msg}")
+
+    # 6. Arduino Hardware (opt-in only)
+    if not enable_hardware:
+        print("[6/6] Arduino Hardware: SKIPPED (pass --enable-hardware to test live COM port)")
+    else:
+        dispatcher = setup_hardware_dispatcher(settings=cfg, enable_hardware=True)
+        try:
+            if dispatcher.hardware is not None and dispatcher.hardware.is_connected:
+                print(f"[6/6] Arduino Hardware: PASS ({dispatcher.handle_user_input('check status')})")
+            else:
+                print("[6/6] Arduino Hardware: WARN (Could not connect to Arduino)")
+        finally:
+            dispatcher.emergency_stop()
+            if dispatcher.hardware is not None:
+                dispatcher.hardware.disconnect()
+
+    print("=== SYSTEM CHECK COMPLETE ===")
+    return 0
 
 
 def run_conversation_loop(
     brain: EmmaBrain,
     voice: EmmaVoice,
     mode: str = "auto",
+    dispatcher: Optional[EmmaCommandDispatcher] = None,
 ) -> int:
-    """Run the interactive listen -> think -> speak loop until 'stop Emma'."""
+    """Run the interactive listen -> intent/brain -> speak loop until 'stop Emma'."""
+    active_dispatcher = dispatcher if dispatcher is not None else EmmaCommandDispatcher()
     voice.speak("Hello! I am EMMA. Say or type 'stop Emma' whenever you want to exit.")
 
     while True:
@@ -64,11 +479,20 @@ def run_conversation_loop(
             continue
 
         if is_exit_command(user_text):
+            active_dispatcher.emergency_stop()
             save_summary = getattr(brain, "save_session_summary", None)
             if callable(save_summary):
                 save_summary()
             voice.speak("Goodbye! Shutting down conversation mode.")
             return 0
+
+        # Check allowlisted voice intents (with STOP highest priority) BEFORE OpenAI.
+        handled_reply = active_dispatcher.handle_user_input(user_text)
+        if handled_reply is not None:
+            voice.speak(handled_reply)
+            continue
+
+        active_dispatcher.emotion.update_from_text(user_text)
 
         try:
             reply = brain.ask(user_text)
@@ -81,10 +505,48 @@ def run_conversation_loop(
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    """Load configuration, initialize EMMA's brain and voice, and start loop."""
+    """Load configuration, initialize EMMA modules safely, and start loop."""
     args = parse_args(argv)
     settings: EmmaSettings = load_settings()
+
+    if args.check:
+        return run_system_check(
+            settings=settings,
+            enable_hardware=args.enable_hardware,
+            enable_vision=args.enable_vision,
+        )
+
     active_mode = args.mode if args.mode is not None else settings.voice_input_mode
+
+    voice = EmmaVoice(settings=settings)
+    dispatcher = setup_hardware_dispatcher(
+        settings=settings,
+        enable_hardware=args.enable_hardware,
+    )
+
+    if args.gesture_vision:
+        from vision.hand_gesture import run_gesture_vision_loop
+
+        voice.speak("Hello! Wave your hand at the camera and I will wave back.")
+        try:
+            run_gesture_vision_loop(
+                dispatcher=dispatcher,
+                voice=voice,
+                settings=settings,
+                enable_face_recognition=True,
+            )
+            return 0
+        except EmmaVisionError as exc:
+            print(f"[Gesture Vision Error] {exc}")
+            return 1
+        except KeyboardInterrupt:
+            print("\nEMMA: Emergency stop triggered by user interrupt.")
+            dispatcher.emergency_stop()
+            return 0
+        finally:
+            if dispatcher.hardware is not None:
+                dispatcher.emergency_stop()
+                dispatcher.hardware.disconnect()
 
     memory = EmmaMemory()
 
@@ -94,14 +556,36 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(f"[Configuration Error] {exc}")
         return 1
 
-    voice = EmmaVoice(settings=settings)
+    if args.enable_vision:
+        try:
+            snap = recognize_single_snapshot(camera_index=settings.camera_index)
+            dispatcher.emotion.update_from_vision(
+                recognized_names=snap["recognized_names"],
+                unknown_count=snap["unknown_count"],
+            )
+            if snap["recognized_names"]:
+                names = ", ".join(snap["recognized_names"])
+                voice.speak(f"Welcome back, {names}!")
+            elif snap["unknown_count"] > 0:
+                print("[Vision] Unknown person observed. Staying calm with no automatic movement.")
+        except EmmaVisionError as exc:
+            print(f"[Vision Warning] Initial camera check skipped: {exc}")
 
     try:
-        return run_conversation_loop(brain=brain, voice=voice, mode=active_mode)
+        return run_conversation_loop(
+            brain=brain,
+            voice=voice,
+            mode=active_mode,
+            dispatcher=dispatcher,
+        )
     except KeyboardInterrupt:
+        print("\nEMMA: Emergency stop triggered by user interrupt.")
+        dispatcher.emergency_stop()
         brain.save_session_summary()
-        print("\nEMMA: Interrupted by user. Exiting safely.")
         return 0
+    finally:
+        if dispatcher.hardware is not None:
+            dispatcher.hardware.disconnect()
 
 
 if __name__ == "__main__":

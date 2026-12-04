@@ -1,61 +1,183 @@
 /*
- * EMMA AI Humanoid Robot - Arduino Uno R3 Firmware (Phase 7)
+ * EMMA AI Humanoid Robot - Arduino Uno R3 Firmware (Phase 8)
  *
- * Purpose:
- *   Reliable two-way USB serial communication with Python on Windows PC,
- *   including validated, configurable MG995 servo control with STOP override.
+ * Features:
+ *   - Phase 6: Two-way USB serial at 115200 baud (PING, LED_ON, LED_OFF, STOP)
+ *   - Phase 7: Validated multi-slot MG995 servo control with STOP detach override
+ *   - Phase 8A: Configurable HC-SR04 ultrasonic distance sensor (cm, 25ms timeout)
+ *   - Phase 8B: 0.96-inch 128x64 I2C OLED (SSD1306 on SDA=A4, SCL=A5) using
+ *               zero-framebuffer page addressing (avoids 1KB RAM allocation on
+ *               Uno R3 and updates only the changed row page)
  *
- * Supported Commands (newline-terminated ASCII at 115200 baud):
- *   PING
- *     -> replies "PONG"
- *   LED_ON
- *     -> turns on LED_BUILTIN, replies "OK:LED_ON"
- *   LED_OFF
- *     -> turns off LED_BUILTIN, replies "OK:LED_OFF"
- *   STOP
- *     -> detaches ALL servos, turns off LED_BUILTIN, enters safe idle state,
- *        replies "OK:STOP" (blocks SERVO_MOVE until SERVO_INIT re-initializes)
- *   SERVO_INIT <id> <pin> <min_angle> <max_angle> <start_angle>
- *     -> validates pin and bounds, attaches servo, moves to start_angle,
- *        replies "OK:SERVO_INIT:<id>:<pin>:<start_angle>"
- *   SERVO_MOVE <id> <angle>
- *     -> validates limits and active state, moves servo,
- *        replies "OK:SERVO_MOVE:<id>:<angle>"
- *   SERVO_STOP <id>
- *     -> detaches one servo safely, replies "OK:SERVO_STOP:<id>"
- *   SERVO_STATUS
- *     -> replies "OK:SERVO_STATUS:<stopped_0_or_1>:<active_count>"
+ * REQUIRED ARDUINO LIBRARIES:
+ *   - Servo (built-in)
+ *   - Wire (built-in)
  *
  * CRITICAL SAFETY RULES:
  *   - NEVER power MG995 servos from the Arduino 5V pin.
- *   - Use an external regulated 5-6V power supply and connect common GND.
- *   - Do NOT attach or drive servos until pins and power wiring are verified.
- *   - Pins 0 and 1 (hardware UART RX/TX) are rejected for servos.
+ *   - Use an external regulated 5-6V servo supply with common GND.
+ *   - Verify your 0.96" SSD1306 OLED VCC voltage rating (3.3V vs 5V tolerant)
+ *     and HC-SR04 5V compatibility before wiring.
+ *   - Pins 0 and 1 are reserved for USB serial; A4 (18) and A5 (19) are used
+ *     by I2C when the OLED is initialized.
  */
 
+#include <avr/pgmspace.h>
 #include <Servo.h>
+#include <Wire.h>
 
 const unsigned long SERIAL_BAUD_RATE = 115200;
-const size_t EMMA_MAX_CMD_LENGTH = 96;
+const size_t EMMA_MAX_CMD_LENGTH = 80;
 const size_t EMMA_MAX_SERVOS = 6;
 const size_t EMMA_MAX_SERVO_ID_LEN = 16;
+
+const unsigned long ULTRASONIC_TIMEOUT_US = 25000UL;  // 25 ms max so STOP stays responsive
+
+const uint8_t OLED_WIDTH = 128;
+const uint8_t OLED_PAGES = 8;
+
+// Compact 5x7 ASCII font (0x20..0x7E) stored in Flash (PROGMEM) so OLED text uses 0 bytes SRAM.
+const uint8_t OLED_FONT_5X7[95][5] PROGMEM = {
+  {0x00, 0x00, 0x00, 0x00, 0x00}, // ' '
+  {0x00, 0x00, 0x5F, 0x00, 0x00}, // '!'
+  {0x00, 0x07, 0x00, 0x07, 0x00}, // '"'
+  {0x14, 0x7F, 0x14, 0x7F, 0x14}, // '#'
+  {0x24, 0x2A, 0x7F, 0x2A, 0x12}, // '$'
+  {0x23, 0x13, 0x08, 0x64, 0x62}, // '%'
+  {0x36, 0x49, 0x55, 0x22, 0x50}, // '&'
+  {0x00, 0x05, 0x03, 0x00, 0x00}, // '''
+  {0x00, 0x1C, 0x22, 0x41, 0x00}, // '('
+  {0x00, 0x41, 0x22, 0x1C, 0x00}, // ')'
+  {0x08, 0x2A, 0x1C, 0x2A, 0x08}, // '*'
+  {0x08, 0x08, 0x3E, 0x08, 0x08}, // '+'
+  {0x00, 0x50, 0x30, 0x00, 0x00}, // ','
+  {0x08, 0x08, 0x08, 0x08, 0x08}, // '-'
+  {0x00, 0x60, 0x60, 0x00, 0x00}, // '.'
+  {0x20, 0x10, 0x08, 0x04, 0x02}, // '/'
+  {0x3E, 0x51, 0x49, 0x45, 0x3E}, // '0'
+  {0x00, 0x42, 0x7F, 0x40, 0x00}, // '1'
+  {0x42, 0x61, 0x51, 0x49, 0x46}, // '2'
+  {0x21, 0x41, 0x45, 0x4B, 0x31}, // '3'
+  {0x18, 0x14, 0x12, 0x7F, 0x10}, // '4'
+  {0x27, 0x45, 0x45, 0x45, 0x39}, // '5'
+  {0x3C, 0x4A, 0x49, 0x49, 0x30}, // '6'
+  {0x01, 0x71, 0x09, 0x05, 0x03}, // '7'
+  {0x36, 0x49, 0x49, 0x49, 0x36}, // '8'
+  {0x06, 0x49, 0x49, 0x29, 0x1E}, // '9'
+  {0x00, 0x36, 0x36, 0x00, 0x00}, // ':'
+  {0x00, 0x56, 0x36, 0x00, 0x00}, // ';'
+  {0x00, 0x08, 0x14, 0x22, 0x41}, // '<'
+  {0x14, 0x14, 0x14, 0x14, 0x14}, // '='
+  {0x41, 0x22, 0x14, 0x08, 0x00}, // '>'
+  {0x02, 0x01, 0x51, 0x09, 0x06}, // '?'
+  {0x32, 0x49, 0x79, 0x41, 0x3E}, // '@'
+  {0x7E, 0x11, 0x11, 0x11, 0x7E}, // 'A'
+  {0x7F, 0x49, 0x49, 0x49, 0x36}, // 'B'
+  {0x3E, 0x41, 0x41, 0x41, 0x22}, // 'C'
+  {0x7F, 0x41, 0x41, 0x22, 0x1C}, // 'D'
+  {0x7F, 0x49, 0x49, 0x49, 0x41}, // 'E'
+  {0x7F, 0x09, 0x09, 0x01, 0x01}, // 'F'
+  {0x3E, 0x41, 0x41, 0x51, 0x32}, // 'G'
+  {0x7F, 0x08, 0x08, 0x08, 0x7F}, // 'H'
+  {0x00, 0x41, 0x7F, 0x41, 0x00}, // 'I'
+  {0x20, 0x40, 0x41, 0x3F, 0x01}, // 'J'
+  {0x7F, 0x08, 0x14, 0x22, 0x41}, // 'K'
+  {0x7F, 0x40, 0x40, 0x40, 0x40}, // 'L'
+  {0x7F, 0x02, 0x04, 0x02, 0x7F}, // 'M'
+  {0x7F, 0x04, 0x08, 0x10, 0x7F}, // 'N'
+  {0x3E, 0x41, 0x41, 0x41, 0x3E}, // 'O'
+  {0x7F, 0x09, 0x09, 0x09, 0x06}, // 'P'
+  {0x3E, 0x41, 0x51, 0x21, 0x5E}, // 'Q'
+  {0x7F, 0x09, 0x19, 0x29, 0x46}, // 'R'
+  {0x46, 0x49, 0x49, 0x49, 0x31}, // 'S'
+  {0x01, 0x01, 0x7F, 0x01, 0x01}, // 'T'
+  {0x3F, 0x40, 0x40, 0x40, 0x3F}, // 'U'
+  {0x1F, 0x20, 0x40, 0x20, 0x1F}, // 'V'
+  {0x7F, 0x20, 0x18, 0x20, 0x7F}, // 'W'
+  {0x63, 0x14, 0x08, 0x14, 0x63}, // 'X'
+  {0x03, 0x04, 0x78, 0x04, 0x03}, // 'Y'
+  {0x61, 0x51, 0x49, 0x45, 0x43}, // 'Z'
+  {0x00, 0x00, 0x7F, 0x41, 0x41}, // '['
+  {0x02, 0x04, 0x08, 0x10, 0x20}, // '\'
+  {0x41, 0x41, 0x7F, 0x00, 0x00}, // ']'
+  {0x04, 0x02, 0x01, 0x02, 0x04}, // '^'
+  {0x40, 0x40, 0x40, 0x40, 0x40}, // '_'
+  {0x00, 0x01, 0x02, 0x04, 0x00}, // '`'
+  {0x20, 0x54, 0x54, 0x54, 0x78}, // 'a'
+  {0x7F, 0x48, 0x44, 0x44, 0x38}, // 'b'
+  {0x38, 0x44, 0x44, 0x44, 0x20}, // 'c'
+  {0x38, 0x44, 0x44, 0x48, 0x7F}, // 'd'
+  {0x38, 0x54, 0x54, 0x54, 0x18}, // 'e'
+  {0x08, 0x7E, 0x09, 0x01, 0x02}, // 'f'
+  {0x08, 0x14, 0x54, 0x54, 0x3C}, // 'g'
+  {0x7F, 0x08, 0x04, 0x04, 0x78}, // 'h'
+  {0x00, 0x44, 0x7D, 0x40, 0x00}, // 'i'
+  {0x20, 0x40, 0x44, 0x3D, 0x00}, // 'j'
+  {0x00, 0x7F, 0x10, 0x28, 0x44}, // 'k'
+  {0x00, 0x41, 0x7F, 0x40, 0x00}, // 'l'
+  {0x7C, 0x04, 0x18, 0x04, 0x78}, // 'm'
+  {0x7C, 0x08, 0x04, 0x04, 0x78}, // 'n'
+  {0x38, 0x44, 0x44, 0x44, 0x38}, // 'o'
+  {0x7C, 0x14, 0x14, 0x14, 0x08}, // 'p'
+  {0x08, 0x14, 0x14, 0x18, 0x7C}, // 'q'
+  {0x7C, 0x08, 0x04, 0x04, 0x08}, // 'r'
+  {0x48, 0x54, 0x54, 0x54, 0x20}, // 's'
+  {0x04, 0x3F, 0x44, 0x40, 0x20}, // 't'
+  {0x3C, 0x40, 0x40, 0x20, 0x7C}, // 'u'
+  {0x1C, 0x20, 0x40, 0x20, 0x1C}, // 'v'
+  {0x3C, 0x40, 0x30, 0x40, 0x3C}, // 'w'
+  {0x44, 0x28, 0x10, 0x28, 0x44}, // 'x'
+  {0x0C, 0x50, 0x50, 0x50, 0x3C}, // 'y'
+  {0x44, 0x64, 0x54, 0x4C, 0x44}, // 'z'
+  {0x00, 0x08, 0x36, 0x41, 0x00}, // '{'
+  {0x00, 0x00, 0x7F, 0x00, 0x00}, // '|'
+  {0x00, 0x41, 0x36, 0x08, 0x00}, // '}'
+  {0x08, 0x08, 0x2A, 0x1C, 0x08}  // '~'
+};
+
+const uint8_t SSD1306_INIT_CMDS[] PROGMEM = {
+  0xAE,       // Display OFF
+  0xD5, 0x80, // Display clock divide ratio
+  0xA8, 0x3F, // Multiplex ratio (128x64)
+  0xD3, 0x00, // Display offset = 0
+  0x40,       // Start line = 0
+  0x8D, 0x14, // Enable charge pump (internal VCC)
+  0x20, 0x02, // Page Addressing Mode
+  0xA0,       // Segment normal (180-deg flip for pins-bottom mount)
+  0xC0,       // COM output scan normal (180-deg flip for pins-bottom mount)
+  0xDA, 0x12, // COM pins hardware configuration (128x64)
+  0x81, 0xCF, // Contrast control
+  0xD9, 0xF1, // Pre-charge period
+  0xDB, 0x40, // VCOMH deselect level
+  0xA4,       // Resume display from GDDRAM
+  0xA6,       // Normal (non-inverted) display
+  0x2E        // Deactivate scroll
+};
 
 struct ServoSlot {
   bool configured;
   bool attached;
   char id[EMMA_MAX_SERVO_ID_LEN];
-  int pin;
-  int minAngle;
-  int maxAngle;
-  int currentAngle;
+  int8_t pin;
+  uint8_t minAngle;
+  uint8_t maxAngle;
+  uint8_t currentAngle;
   Servo servo;
 };
 
 ServoSlot servoSlots[EMMA_MAX_SERVOS];
+
 char cmdBuffer[EMMA_MAX_CMD_LENGTH];
 size_t cmdIndex = 0;
 bool cmdOverflow = false;
 bool safeIdleState = false;
+
+bool ultrasonicConfigured = false;
+int8_t ultrasonicTrigPin = -1;
+int8_t ultrasonicEchoPin = -1;
+
+bool oledInitialized = false;
+uint8_t oledI2cAddr = 0x3C;
 
 void initServoSlots() {
   for (size_t i = 0; i < EMMA_MAX_SERVOS; i++) {
@@ -78,15 +200,152 @@ void detachAllServos() {
   }
 }
 
+bool oledSendCommands(const uint8_t *progmemCmds, uint8_t len) {
+  while (len > 0) {
+    uint8_t chunk = (len > 16) ? 16 : len;
+    Wire.beginTransmission(oledI2cAddr);
+    Wire.write((uint8_t)0x00);
+    for (uint8_t i = 0; i < chunk; i++) {
+      Wire.write(pgm_read_byte(progmemCmds++));
+    }
+    if (Wire.endTransmission() != 0) {
+      return false;
+    }
+    len -= chunk;
+  }
+  return true;
+}
+
+bool oledSendSingleCommand(uint8_t cmd) {
+  Wire.beginTransmission(oledI2cAddr);
+  Wire.write((uint8_t)0x00);
+  Wire.write(cmd);
+  return (Wire.endTransmission() == 0);
+}
+
+bool oledSetPageCursor(uint8_t page, uint8_t col) {
+  Wire.beginTransmission(oledI2cAddr);
+  Wire.write((uint8_t)0x00);
+  Wire.write((uint8_t)(0xB0 | (page & 0x07)));
+  Wire.write((uint8_t)(col & 0x0F));
+  Wire.write((uint8_t)(0x10 | ((col >> 4) & 0x0F)));
+  return (Wire.endTransmission() == 0);
+}
+
+bool oledFillPage(uint8_t page, uint8_t fillByte) {
+  if (!oledSetPageCursor(page, 0)) {
+    return false;
+  }
+  for (uint8_t col = 0; col < OLED_WIDTH; col += 16) {
+    Wire.beginTransmission(oledI2cAddr);
+    Wire.write((uint8_t)0x40);
+    for (uint8_t i = 0; i < 16; i++) {
+      Wire.write(fillByte);
+    }
+    if (Wire.endTransmission() != 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
+uint8_t oledNextGlyphColumn(const char *&ptr, bool inProgmem, uint8_t &colIdx, char &activeChar) {
+  if (colIdx == 0) {
+    activeChar = inProgmem ? (char)pgm_read_byte(ptr) : *ptr;
+    if (activeChar == '\0') {
+      return 0x00;
+    }
+    ptr++;
+  }
+  if (colIdx < 5) {
+    uint8_t glyphIdx = (activeChar >= 0x20 && activeChar <= 0x7E)
+                           ? (uint8_t)(activeChar - 0x20)
+                           : (uint8_t)('?' - 0x20);
+    uint8_t colByte = pgm_read_byte(&OLED_FONT_5X7[glyphIdx][colIdx]);
+    colIdx++;
+    return colByte;
+  }
+  colIdx = 0;
+  return 0x00;
+}
+
+void drawOledPageRow(uint8_t page, PGM_P prefix_P, const char *valueText, bool valueInProgmem) {
+  if (!oledInitialized || page >= OLED_PAGES) {
+    return;
+  }
+  if (!oledSetPageCursor(page, 0)) {
+    return;
+  }
+
+  uint8_t stage = 0; // 0 = prefix_P, 1 = valueText, 2 = zero-pad remaining cols
+  const char *ptr = prefix_P;
+  bool inProgmem = true;
+  uint8_t charColIdx = 0;
+  char activeChar = '\0';
+
+  for (uint8_t col = 0; col < OLED_WIDTH; col += 16) {
+    Wire.beginTransmission(oledI2cAddr);
+    Wire.write((uint8_t)0x40);
+    for (uint8_t i = 0; i < 16; i++) {
+      if (stage == 0 && charColIdx == 0 && (char)pgm_read_byte(ptr) == '\0') {
+        stage = 1;
+        ptr = valueText;
+        inProgmem = valueInProgmem;
+      }
+      if (stage == 1 && charColIdx == 0) {
+        char nextCh = inProgmem ? (char)pgm_read_byte(ptr) : *ptr;
+        if (nextCh == '\0') {
+          stage = 2;
+        }
+      }
+
+      uint8_t outByte = (stage < 2)
+                            ? oledNextGlyphColumn(ptr, inProgmem, charColIdx, activeChar)
+                            : 0x00;
+      Wire.write(outByte);
+    }
+    if (Wire.endTransmission() != 0) {
+      return;
+    }
+  }
+}
+
+void drawOledStaticHeader() {
+  drawOledPageRow(0, PSTR("EMMA AI"), PSTR(""), true);
+  oledFillPage(1, 0x04);
+}
+
 void enterSafeIdle() {
   detachAllServos();
   digitalWrite(LED_BUILTIN, LOW);
   safeIdleState = true;
+  if (oledInitialized) {
+    drawOledPageRow(5, PSTR("SERVO: "), PSTR("STOPPED"), true);
+    drawOledPageRow(6, PSTR("MODE: "), PSTR("SAFE_STOP"), true);
+  }
 }
 
-bool isValidServoPin(int pin) {
+bool isValidDigitalOrAnalogPin(int pin) {
   // Reject pins 0 and 1 (USB serial RX/TX). Allow Uno digital 2..13 and A0..A5 (14..19).
   return (pin >= 2 && pin <= 19);
+}
+
+bool isPinUsedByServo(int pin, int ignoreSlotIdx = -1) {
+  for (size_t i = 0; i < EMMA_MAX_SERVOS; i++) {
+    if ((int)i != ignoreSlotIdx && servoSlots[i].configured && servoSlots[i].pin == pin) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool isPinUsedByUltrasonic(int pin) {
+  return ultrasonicConfigured && (ultrasonicTrigPin == pin || ultrasonicEchoPin == pin);
+}
+
+bool isPinReservedForI2C(int pin) {
+  // On Arduino Uno R3, hardware I2C SDA is A4 (18) and SCL is A5 (19).
+  return oledInitialized && (pin == 18 || pin == 19);
 }
 
 int findServoSlotById(const char *id) {
@@ -107,6 +366,14 @@ int findFreeServoSlot() {
   return -1;
 }
 
+void toUppercaseInPlace(char *text) {
+  for (size_t i = 0; text[i] != '\0'; i++) {
+    if (text[i] >= 'a' && text[i] <= 'z') {
+      text[i] = text[i] - ('a' - 'A');
+    }
+  }
+}
+
 bool parseStrictInt(const char *token, int *outVal) {
   if (token == NULL || *token == '\0') {
     return false;
@@ -123,6 +390,19 @@ bool parseStrictInt(const char *token, int *outVal) {
   return true;
 }
 
+bool parseI2CAddress(const char *token, uint8_t *outAddr) {
+  if (token == NULL || *token == '\0') {
+    return false;
+  }
+  char *endPtr = NULL;
+  long val = strtol(token, &endPtr, 0);
+  if (*endPtr != '\0' || (val != 0x3C && val != 0x3D)) {
+    return false;
+  }
+  *outAddr = (uint8_t)val;
+  return true;
+}
+
 void handleServoInit(char *args) {
   char *idTok = strtok(args, " \t");
   char *pinTok = strtok(NULL, " \t");
@@ -132,12 +412,13 @@ void handleServoInit(char *args) {
   char *extraTok = strtok(NULL, " \t");
 
   if (!idTok || !pinTok || !minTok || !maxTok || !startTok || extraTok != NULL) {
-    Serial.println("ERR:INVALID_SERVO_INIT_ARGS");
+    Serial.println(F("ERR:INVALID_SERVO_INIT_ARGS"));
     return;
   }
 
+  toUppercaseInPlace(idTok);
   if (strlen(idTok) >= EMMA_MAX_SERVO_ID_LEN) {
-    Serial.println("ERR:SERVO_ID_TOO_LONG");
+    Serial.println(F("ERR:SERVO_ID_TOO_LONG"));
     return;
   }
 
@@ -146,33 +427,34 @@ void handleServoInit(char *args) {
       !parseStrictInt(minTok, &minA) ||
       !parseStrictInt(maxTok, &maxA) ||
       !parseStrictInt(startTok, &startA)) {
-    Serial.println("ERR:INVALID_SERVO_NUM");
+    Serial.println(F("ERR:INVALID_SERVO_NUM"));
     return;
   }
 
-  if (!isValidServoPin(pin)) {
-    Serial.println("ERR:INVALID_SERVO_PIN");
+  if (!isValidDigitalOrAnalogPin(pin)) {
+    Serial.println(F("ERR:INVALID_SERVO_PIN"));
+    return;
+  }
+  if (isPinReservedForI2C(pin)) {
+    Serial.println(F("ERR:PIN_RESERVED_I2C"));
     return;
   }
 
   if (minA < 0 || maxA > 180 || minA > maxA || startA < minA || startA > maxA) {
-    Serial.println("ERR:ANGLE_OUT_OF_RANGE");
+    Serial.println(F("ERR:ANGLE_OUT_OF_RANGE"));
     return;
   }
 
   int slotIdx = findServoSlotById(idTok);
-  // Prevent two different servo IDs from claiming the same physical pin.
-  for (size_t i = 0; i < EMMA_MAX_SERVOS; i++) {
-    if ((int)i != slotIdx && servoSlots[i].configured && servoSlots[i].pin == pin) {
-      Serial.println("ERR:PIN_ALREADY_IN_USE");
-      return;
-    }
+  if (isPinUsedByServo(pin, slotIdx) || isPinUsedByUltrasonic(pin)) {
+    Serial.println(F("ERR:PIN_ALREADY_IN_USE"));
+    return;
   }
 
   if (slotIdx < 0) {
     slotIdx = findFreeServoSlot();
     if (slotIdx < 0) {
-      Serial.println("ERR:EMMA_MAX_SERVOS_REACHED");
+      Serial.println(F("ERR:MAX_SERVOS_REACHED"));
       return;
     }
   }
@@ -196,17 +478,17 @@ void handleServoInit(char *args) {
   slot.servo.attach(pin);
   slot.attached = true;
 
-  Serial.print("OK:SERVO_INIT:");
+  Serial.print(F("OK:SERVO_INIT:"));
   Serial.print(slot.id);
-  Serial.print(":");
+  Serial.print(F(":"));
   Serial.print(slot.pin);
-  Serial.print(":");
+  Serial.print(F(":"));
   Serial.println(slot.currentAngle);
 }
 
 void handleServoMove(char *args) {
   if (safeIdleState) {
-    Serial.println("ERR:STOPPED");
+    Serial.println(F("ERR:STOPPED"));
     return;
   }
 
@@ -215,39 +497,40 @@ void handleServoMove(char *args) {
   char *extraTok = strtok(NULL, " \t");
 
   if (!idTok || !angleTok || extraTok != NULL) {
-    Serial.println("ERR:INVALID_SERVO_MOVE_ARGS");
+    Serial.println(F("ERR:INVALID_SERVO_MOVE_ARGS"));
     return;
   }
+  toUppercaseInPlace(idTok);
 
   int slotIdx = findServoSlotById(idTok);
   if (slotIdx < 0) {
-    Serial.println("ERR:UNKNOWN_SERVO");
+    Serial.println(F("ERR:UNKNOWN_SERVO"));
     return;
   }
 
   ServoSlot &slot = servoSlots[slotIdx];
   if (!slot.attached) {
-    Serial.println("ERR:SERVO_NOT_ATTACHED");
+    Serial.println(F("ERR:SERVO_NOT_ATTACHED"));
     return;
   }
 
   int targetAngle = 0;
   if (!parseStrictInt(angleTok, &targetAngle)) {
-    Serial.println("ERR:INVALID_ANGLE");
+    Serial.println(F("ERR:INVALID_ANGLE"));
     return;
   }
 
   if (targetAngle < slot.minAngle || targetAngle > slot.maxAngle) {
-    Serial.println("ERR:ANGLE_OUT_OF_RANGE");
+    Serial.println(F("ERR:ANGLE_OUT_OF_RANGE"));
     return;
   }
 
   slot.servo.write(targetAngle);
   slot.currentAngle = targetAngle;
 
-  Serial.print("OK:SERVO_MOVE:");
+  Serial.print(F("OK:SERVO_MOVE:"));
   Serial.print(slot.id);
-  Serial.print(":");
+  Serial.print(F(":"));
   Serial.println(slot.currentAngle);
 }
 
@@ -256,13 +539,14 @@ void handleServoStop(char *args) {
   char *extraTok = strtok(NULL, " \t");
 
   if (!idTok || extraTok != NULL) {
-    Serial.println("ERR:INVALID_SERVO_STOP_ARGS");
+    Serial.println(F("ERR:INVALID_SERVO_STOP_ARGS"));
     return;
   }
+  toUppercaseInPlace(idTok);
 
   int slotIdx = findServoSlotById(idTok);
   if (slotIdx < 0) {
-    Serial.println("ERR:UNKNOWN_SERVO");
+    Serial.println(F("ERR:UNKNOWN_SERVO"));
     return;
   }
 
@@ -272,7 +556,7 @@ void handleServoStop(char *args) {
     slot.attached = false;
   }
 
-  Serial.print("OK:SERVO_STOP:");
+  Serial.print(F("OK:SERVO_STOP:"));
   Serial.println(slot.id);
 }
 
@@ -283,10 +567,237 @@ void handleServoStatus() {
       activeCount++;
     }
   }
-  Serial.print("OK:SERVO_STATUS:");
+  Serial.print(F("OK:SERVO_STATUS:"));
   Serial.print(safeIdleState ? 1 : 0);
-  Serial.print(":");
+  Serial.print(F(":"));
   Serial.println(activeCount);
+}
+
+void handleUltrasonicInit(char *args) {
+  char *trigTok = strtok(args, " \t");
+  char *echoTok = strtok(NULL, " \t");
+  char *extraTok = strtok(NULL, " \t");
+
+  if (!trigTok || !echoTok || extraTok != NULL) {
+    Serial.println(F("ERR:INVALID_ULTRASONIC_ARGS"));
+    return;
+  }
+
+  int trig = 0, echo = 0;
+  if (!parseStrictInt(trigTok, &trig) || !parseStrictInt(echoTok, &echo)) {
+    Serial.println(F("ERR:INVALID_ULTRASONIC_PIN"));
+    return;
+  }
+
+  if (!isValidDigitalOrAnalogPin(trig) || !isValidDigitalOrAnalogPin(echo) || trig == echo) {
+    Serial.println(F("ERR:INVALID_ULTRASONIC_PIN"));
+    return;
+  }
+  if (isPinReservedForI2C(trig) || isPinReservedForI2C(echo)) {
+    Serial.println(F("ERR:PIN_RESERVED_I2C"));
+    return;
+  }
+  if (isPinUsedByServo(trig) || isPinUsedByServo(echo)) {
+    Serial.println(F("ERR:PIN_ALREADY_IN_USE"));
+    return;
+  }
+
+  ultrasonicTrigPin = trig;
+  ultrasonicEchoPin = echo;
+  pinMode(ultrasonicTrigPin, OUTPUT);
+  digitalWrite(ultrasonicTrigPin, LOW);
+  pinMode(ultrasonicEchoPin, INPUT);
+  ultrasonicConfigured = true;
+
+  Serial.print(F("OK:ULTRASONIC_INIT:"));
+  Serial.print(ultrasonicTrigPin);
+  Serial.print(F(":"));
+  Serial.println(ultrasonicEchoPin);
+}
+
+void handleReadDistance() {
+  if (!ultrasonicConfigured) {
+    Serial.println(F("ERR:ULTRASONIC_NOT_INIT"));
+    return;
+  }
+
+  digitalWrite(ultrasonicTrigPin, LOW);
+  delayMicroseconds(2);
+  digitalWrite(ultrasonicTrigPin, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(ultrasonicTrigPin, LOW);
+
+  unsigned long duration = pulseIn(ultrasonicEchoPin, HIGH, ULTRASONIC_TIMEOUT_US);
+  if (duration == 0) {
+    Serial.println(F("ERR:SENSOR_TIMEOUT"));
+    return;
+  }
+
+  float distanceCm = ((float)duration * 0.0343f) / 2.0f;
+  if (distanceCm < 2.0f || distanceCm > 400.0f) {
+    Serial.println(F("ERR:OUT_OF_RANGE"));
+    return;
+  }
+
+  Serial.print(F("OK:DISTANCE:"));
+  Serial.println(distanceCm, 1);
+}
+
+void handleSensorStatus() {
+  Serial.print(F("OK:SENSOR_STATUS:"));
+  Serial.print(ultrasonicConfigured ? 1 : 0);
+  Serial.print(F(":"));
+  Serial.print(ultrasonicTrigPin);
+  Serial.print(F(":"));
+  Serial.println(ultrasonicEchoPin);
+}
+
+void handleI2CScan() {
+  if (isPinUsedByServo(18) || isPinUsedByServo(19) || isPinUsedByUltrasonic(18) || isPinUsedByUltrasonic(19)) {
+    Serial.println(F("ERR:I2C_PINS_IN_USE"));
+    return;
+  }
+
+  Wire.begin();
+#if defined(WIRE_HAS_TIMEOUT)
+  Wire.setWireTimeout(25000, true);
+#endif
+
+  bool foundAny = false;
+  Serial.print(F("OK:I2C_SCAN:"));
+  for (uint8_t addr = 0x03; addr <= 0x77; addr++) {
+    Wire.beginTransmission(addr);
+    uint8_t err = Wire.endTransmission();
+    if (err == 0) {
+      if (foundAny) {
+        Serial.print(F(","));
+      }
+      Serial.print(F("0X"));
+      if (addr < 16) {
+        Serial.print(F("0"));
+      }
+      Serial.print(addr, HEX);
+      foundAny = true;
+    }
+  }
+  if (!foundAny) {
+    Serial.print(F("NONE"));
+  }
+  Serial.println();
+}
+
+void handleDisplayInit(char *args) {
+  char *addrTok = strtok(args, " \t");
+  char *extraTok = strtok(NULL, " \t");
+  if (!addrTok || extraTok != NULL) {
+    Serial.println(F("ERR:INVALID_DISPLAY_INIT_ARGS"));
+    return;
+  }
+
+  uint8_t i2cAddr = 0x3C;
+  if (!parseI2CAddress(addrTok, &i2cAddr)) {
+    Serial.println(F("ERR:INVALID_DISPLAY_ADDR"));
+    return;
+  }
+
+  if (isPinUsedByServo(18) || isPinUsedByServo(19) || isPinUsedByUltrasonic(18) || isPinUsedByUltrasonic(19)) {
+    Serial.println(F("ERR:I2C_PINS_IN_USE"));
+    return;
+  }
+
+  oledI2cAddr = i2cAddr;
+  Wire.begin();
+#if defined(WIRE_HAS_TIMEOUT)
+  Wire.setWireTimeout(25000, true);
+#endif
+
+  if (!oledSendCommands(SSD1306_INIT_CMDS, sizeof(SSD1306_INIT_CMDS))) {
+    oledInitialized = false;
+    Serial.println(F("ERR:DISPLAY_INIT_FAILED"));
+    return;
+  }
+
+  for (uint8_t page = 0; page < OLED_PAGES; page++) {
+    if (!oledFillPage(page, 0x00)) {
+      oledInitialized = false;
+      Serial.println(F("ERR:DISPLAY_INIT_FAILED"));
+      return;
+    }
+  }
+
+  if (!oledSendSingleCommand(0xAF)) {
+    oledInitialized = false;
+    Serial.println(F("ERR:DISPLAY_INIT_FAILED"));
+    return;
+  }
+
+  oledInitialized = true;
+  drawOledStaticHeader();
+  drawOledPageRow(2, PSTR("CONN: "), PSTR("ONLINE"), true);
+  drawOledPageRow(3, PSTR("DIST: "), PSTR("--"), true);
+  drawOledPageRow(4, PSTR("WARN: "), PSTR("CLEAR"), true);
+  drawOledPageRow(5, PSTR("SERVO: "), PSTR("IDLE"), true);
+  drawOledPageRow(6, PSTR("MODE: "), PSTR("READY"), true);
+
+  Serial.print(F("OK:DISPLAY_INIT:0X"));
+  Serial.println(i2cAddr, HEX);
+}
+
+void handleDisplayField(char *args) {
+  if (!oledInitialized) {
+    Serial.println(F("ERR:DISPLAY_NOT_INIT"));
+    return;
+  }
+
+  while (*args == ' ' || *args == '\t') {
+    args++;
+  }
+  char *spacePos = strpbrk(args, " \t");
+  if (!spacePos) {
+    Serial.println(F("ERR:INVALID_DISPLAY_ARGS"));
+    return;
+  }
+  *spacePos = '\0';
+  char *keyTok = args;
+  char *valText = spacePos + 1;
+  while (*valText == ' ' || *valText == '\t') {
+    valText++;
+  }
+
+  toUppercaseInPlace(keyTok);
+  if (*valText == '\0') {
+    Serial.println(F("ERR:INVALID_DISPLAY_ARGS"));
+    return;
+  }
+
+  if (strcmp_P(keyTok, PSTR("CONN")) == 0) {
+    drawOledPageRow(2, PSTR("CONN: "), valText, false);
+  } else if (strcmp_P(keyTok, PSTR("DIST")) == 0) {
+    drawOledPageRow(3, PSTR("DIST: "), valText, false);
+  } else if (strcmp_P(keyTok, PSTR("WARN")) == 0) {
+    drawOledPageRow(4, PSTR("WARN: "), valText, false);
+  } else if (strcmp_P(keyTok, PSTR("SERVO")) == 0) {
+    drawOledPageRow(5, PSTR("SERVO: "), valText, false);
+  } else if (strcmp_P(keyTok, PSTR("MODE")) == 0) {
+    drawOledPageRow(6, PSTR("MODE: "), valText, false);
+  } else {
+    Serial.println(F("ERR:UNKNOWN_DISPLAY_FIELD"));
+    return;
+  }
+
+  Serial.print(F("OK:DISPLAY_FIELD:"));
+  Serial.println(keyTok);
+}
+
+void handleDisplayClear() {
+  if (!oledInitialized) {
+    Serial.println(F("ERR:DISPLAY_NOT_INIT"));
+    return;
+  }
+  for (uint8_t page = 2; page < OLED_PAGES; page++) {
+    oledFillPage(page, 0x00);
+  }
+  Serial.println(F("OK:DISPLAY_CLEAR"));
 }
 
 void processCommand(char *rawCmd) {
@@ -301,39 +812,61 @@ void processCommand(char *rawCmd) {
   }
 
   if (len == 0) {
-    Serial.println("ERR:EMPTY_CMD");
+    Serial.println(F("ERR:EMPTY_CMD"));
     return;
   }
 
-  for (size_t i = 0; i < len; i++) {
-    if (rawCmd[i] >= 'a' && rawCmd[i] <= 'z') {
-      rawCmd[i] = rawCmd[i] - ('a' - 'A');
-    }
+  // Extract verb safely without clobbering case of DISPLAY_FIELD value text.
+  char *firstSpace = strpbrk(rawCmd, " \t");
+  char verb[24];
+  size_t verbLen = firstSpace ? (size_t)(firstSpace - rawCmd) : len;
+  if (verbLen >= sizeof(verb)) {
+    Serial.println(F("ERR:UNKNOWN_CMD"));
+    return;
   }
+  memcpy(verb, rawCmd, verbLen);
+  verb[verbLen] = '\0';
+  toUppercaseInPlace(verb);
 
-  if (strcmp(rawCmd, "PING") == 0) {
-    Serial.println("PONG");
-  } else if (strcmp(rawCmd, "LED_ON") == 0) {
+  char *args = firstSpace ? (firstSpace + 1) : (rawCmd + len);
+
+  if (strcmp_P(verb, PSTR("PING")) == 0 && !firstSpace) {
+    Serial.println(F("PONG"));
+  } else if (strcmp_P(verb, PSTR("LED_ON")) == 0 && !firstSpace) {
     safeIdleState = false;
     digitalWrite(LED_BUILTIN, HIGH);
-    Serial.println("OK:LED_ON");
-  } else if (strcmp(rawCmd, "LED_OFF") == 0) {
+    Serial.println(F("OK:LED_ON"));
+  } else if (strcmp_P(verb, PSTR("LED_OFF")) == 0 && !firstSpace) {
     digitalWrite(LED_BUILTIN, LOW);
-    Serial.println("OK:LED_OFF");
-  } else if (strcmp(rawCmd, "STOP") == 0) {
+    Serial.println(F("OK:LED_OFF"));
+  } else if (strcmp_P(verb, PSTR("STOP")) == 0 && !firstSpace) {
     enterSafeIdle();
-    Serial.println("OK:STOP");
-  } else if (strncmp(rawCmd, "SERVO_INIT ", 11) == 0) {
-    handleServoInit(rawCmd + 11);
-  } else if (strncmp(rawCmd, "SERVO_MOVE ", 11) == 0) {
-    handleServoMove(rawCmd + 11);
-  } else if (strncmp(rawCmd, "SERVO_STOP ", 11) == 0) {
-    handleServoStop(rawCmd + 11);
-  } else if (strcmp(rawCmd, "SERVO_STATUS") == 0) {
+    Serial.println(F("OK:STOP"));
+  } else if (strcmp_P(verb, PSTR("SERVO_INIT")) == 0 && firstSpace) {
+    handleServoInit(args);
+  } else if (strcmp_P(verb, PSTR("SERVO_MOVE")) == 0 && firstSpace) {
+    handleServoMove(args);
+  } else if (strcmp_P(verb, PSTR("SERVO_STOP")) == 0 && firstSpace) {
+    handleServoStop(args);
+  } else if (strcmp_P(verb, PSTR("SERVO_STATUS")) == 0 && !firstSpace) {
     handleServoStatus();
+  } else if (strcmp_P(verb, PSTR("ULTRASONIC_INIT")) == 0 && firstSpace) {
+    handleUltrasonicInit(args);
+  } else if (strcmp_P(verb, PSTR("READ_DISTANCE")) == 0 && !firstSpace) {
+    handleReadDistance();
+  } else if (strcmp_P(verb, PSTR("SENSOR_STATUS")) == 0 && !firstSpace) {
+    handleSensorStatus();
+  } else if (strcmp_P(verb, PSTR("I2C_SCAN")) == 0 && !firstSpace) {
+    handleI2CScan();
+  } else if (strcmp_P(verb, PSTR("DISPLAY_INIT")) == 0 && firstSpace) {
+    handleDisplayInit(args);
+  } else if (strcmp_P(verb, PSTR("DISPLAY_FIELD")) == 0 && firstSpace) {
+    handleDisplayField(args);
+  } else if (strcmp_P(verb, PSTR("DISPLAY_CLEAR")) == 0 && !firstSpace) {
+    handleDisplayClear();
   } else {
-    Serial.print("ERR:UNKNOWN_CMD:");
-    Serial.println(rawCmd);
+    Serial.print(F("ERR:UNKNOWN_CMD:"));
+    Serial.println(verb);
   }
 }
 
@@ -341,12 +874,10 @@ void setup() {
   initServoSlots();
   pinMode(LED_BUILTIN, OUTPUT);
   enterSafeIdle();
-  // Start in non-stopped idle state so initial PING/SERVO_INIT work immediately;
-  // explicit STOP sets safeIdleState = true until re-initialized.
   safeIdleState = false;
 
   Serial.begin(SERIAL_BAUD_RATE);
-  Serial.println("READY:EMMA_ARDUINO_V1");
+  Serial.println(F("READY:EMMA_ARDUINO_V1"));
 }
 
 void loop() {
@@ -357,7 +888,7 @@ void loop() {
       if (cmdOverflow) {
         cmdIndex = 0;
         cmdOverflow = false;
-        Serial.println("ERR:CMD_TOO_LONG");
+        Serial.println(F("ERR:CMD_TOO_LONG"));
       } else {
         cmdBuffer[cmdIndex] = '\0';
         cmdIndex = 0;

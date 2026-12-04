@@ -90,6 +90,27 @@ class EmmaSettings:
     servo_default_speed: float = 30.0
     servo_move_timeout_seconds: float = 5.0
     servo_config_json: Optional[str] = None
+    left_hand_pin: Optional[int] = None
+    left_hand_min_angle: int = 45
+    left_hand_max_angle: int = 135
+    left_hand_neutral_angle: int = 90
+    left_hand_active_angle: int = 120
+    right_hand_pin: Optional[int] = None
+    right_hand_min_angle: int = 45
+    right_hand_max_angle: int = 135
+    right_hand_neutral_angle: int = 90
+    right_hand_active_angle: int = 60
+    head_pin: Optional[int] = None
+    head_min_angle: int = 45
+    head_max_angle: int = 135
+    head_neutral_angle: int = 90
+    head_left_angle: int = 120
+    head_right_angle: int = 60
+    ultrasonic_trig_pin: Optional[int] = None
+    ultrasonic_echo_pin: Optional[int] = None
+    ultrasonic_obstacle_cm: float = 25.0
+    ultrasonic_timeout_ms: int = 25
+    oled_i2c_address: Optional[str] = None
     camera_index: int = 0
     face_recognition_threshold: float = 0.78
     debug: bool = False
@@ -125,6 +146,37 @@ def load_settings(env_path: Optional[Path] = None) -> EmmaSettings:
     raw_servo_json = os.getenv("SERVO_CONFIG_JSON", "").strip()
     servo_config_json = raw_servo_json if raw_servo_json else None
 
+    def _optional_pin(env_name: str) -> Optional[int]:
+        raw = os.getenv(env_name, "").strip()
+        if not raw:
+            return None
+        try:
+            return int(raw)
+        except ValueError:
+            return None
+
+    ultrasonic_trig_pin = _optional_pin("ULTRASONIC_TRIG_PIN")
+    ultrasonic_echo_pin = _optional_pin("ULTRASONIC_ECHO_PIN")
+
+    def _bounded_joint_angles(prefix: str, default_target: int) -> tuple[int, int, int, int]:
+        j_min = max(0, min(180, _parse_int(os.getenv(f"{prefix}_MIN_ANGLE"), servo_min)))
+        j_max = max(j_min, min(180, _parse_int(os.getenv(f"{prefix}_MAX_ANGLE"), servo_max)))
+        j_neutral = max(j_min, min(j_max, _parse_int(os.getenv(f"{prefix}_NEUTRAL_ANGLE"), servo_neutral)))
+        j_target = max(j_min, min(j_max, _parse_int(os.getenv(f"{prefix}_ACTIVE_ANGLE"), default_target)))
+        return j_min, j_max, j_neutral, j_target
+
+    lh_min, lh_max, lh_neutral, lh_active = _bounded_joint_angles("LEFT_HAND", 120)
+    rh_min, rh_max, rh_neutral, rh_active = _bounded_joint_angles("RIGHT_HAND", 60)
+    hd_min = max(0, min(180, _parse_int(os.getenv("HEAD_MIN_ANGLE"), servo_min)))
+    hd_max = max(hd_min, min(180, _parse_int(os.getenv("HEAD_MAX_ANGLE"), servo_max)))
+    hd_neutral = max(hd_min, min(hd_max, _parse_int(os.getenv("HEAD_NEUTRAL_ANGLE"), servo_neutral)))
+    hd_left = max(hd_min, min(hd_max, _parse_int(os.getenv("HEAD_LEFT_ANGLE"), 120)))
+    hd_right = max(hd_min, min(hd_max, _parse_int(os.getenv("HEAD_RIGHT_ANGLE"), 60)))
+    oled_raw = os.getenv("OLED_I2C_ADDRESS", "").strip().upper()
+    oled_i2c_address: Optional[str] = None
+    if oled_raw in {"0X3C", "0X3D"}:
+        oled_i2c_address = "0x" + oled_raw[2:]
+
     return EmmaSettings(
         project_root=PROJECT_ROOT,
         openai_api_key=os.getenv("OPENAI_API_KEY", "").strip(),
@@ -157,6 +209,31 @@ def load_settings(env_path: Optional[Path] = None) -> EmmaSettings:
             os.getenv("SERVO_MOVE_TIMEOUT_SECONDS"), 5.0, min_value=0.5, max_value=60.0
         ),
         servo_config_json=servo_config_json,
+        left_hand_pin=_optional_pin("LEFT_HAND_PIN"),
+        left_hand_min_angle=lh_min,
+        left_hand_max_angle=lh_max,
+        left_hand_neutral_angle=lh_neutral,
+        left_hand_active_angle=lh_active,
+        right_hand_pin=_optional_pin("RIGHT_HAND_PIN"),
+        right_hand_min_angle=rh_min,
+        right_hand_max_angle=rh_max,
+        right_hand_neutral_angle=rh_neutral,
+        right_hand_active_angle=rh_active,
+        head_pin=_optional_pin("HEAD_PIN"),
+        head_min_angle=hd_min,
+        head_max_angle=hd_max,
+        head_neutral_angle=hd_neutral,
+        head_left_angle=hd_left,
+        head_right_angle=hd_right,
+        ultrasonic_trig_pin=ultrasonic_trig_pin,
+        ultrasonic_echo_pin=ultrasonic_echo_pin,
+        ultrasonic_obstacle_cm=_parse_float(
+            os.getenv("ULTRASONIC_OBSTACLE_CM"), 25.0, min_value=2.0, max_value=400.0
+        ),
+        ultrasonic_timeout_ms=max(
+            5, min(100, _parse_int(os.getenv("ULTRASONIC_TIMEOUT_MS"), 25))
+        ),
+        oled_i2c_address=oled_i2c_address,
         camera_index=max(0, _parse_int(os.getenv("CAMERA_INDEX"), 0)),
         face_recognition_threshold=_parse_float(
             os.getenv("FACE_RECOGNITION_THRESHOLD"), 0.78, min_value=0.0, max_value=1.0

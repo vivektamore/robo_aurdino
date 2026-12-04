@@ -2,13 +2,13 @@
 
 A brand-new AI humanoid robot project built from scratch using Python (Windows PC) and Arduino Uno R3.
 
-> **Current Status:** Phase 7 — MG995 Servo Control & Safety System (Mocked tests implemented; physical servo test pending verified power wiring and hardware)
+> **Current Status:** Phase 10 — Complete System Integration & Testing Ready (Mocked tests implemented; step-by-step physical hardware verification guide below)
 
 ## Hardware Inventory
 
 - 2x Arduino Uno R3 boards *(only 1 used initially; second reserved for future expansion)*
 - MG995 servo motors
-- 2.8-inch TFT LCD
+- 0.96-inch I2C OLED display (128×64 pixels, controller/voltage verified before wiring)
 - Microphone
 - 3W speaker
 - PAM8403 audio amplifier
@@ -84,9 +84,9 @@ EMMA_AI_ROBOT/
 - **Phase 5:** Integrate laptop camera and face recognition *(Completed locally; physical camera verification pending user test)*
 - **Phase 6:** Build Arduino firmware and USB serial communication *(Implemented; mocked serial tests pass, physical PING/PONG pending Arduino connection)*
 - **Phase 7:** Integrate MG995 servo motors and movement commands *(Implemented; mocked servo tests pass, physical test pending external 5–6V wiring & pin verification)*
-- **Phase 8:** Integrate ultrasonic sensor and TFT display
-- **Phase 9:** Connect voice commands to physical movements
-- **Phase 10:** Complete integration and testing
+- **Phase 8:** Integrate HC-SR04 ultrasonic sensor and 0.96-inch I2C OLED display *(Implemented; mocked tests pass, physical hardware verification pending)*
+- **Phase 9:** Connect voice commands to physical movements *(Implemented; mocked integration tests pass, physical multi-servo testing pending wiring & calibration)*
+- **Phase 10:** Complete integration and testing *(Implemented with `--check`, `EmmaEmotion`, single-shot vision integration, and full test suite)*
 
 ## Vision: Face Registration & Recognition (Phase 5)
 
@@ -203,3 +203,149 @@ To expand to multiple servos later, set `SERVO_CONFIG_JSON` in `.env` with a JSO
 - **Servo does not move at all:** Confirm the external 5–6V power supply is switched on, the signal wire is on the exact configured pin, and `ARDUINO_PORT` matches Device Manager (with Arduino Serial Monitor closed).
 - **`ERR:STOPPED` returned:** An emergency `STOP` was issued and servos were detached. Re-run `initialize_servos()` once safe to resume.
 - **`ServoConfigError: No valid Arduino pin configured`:** `SERVO_DEFAULT_PIN` is blank by design until you specify your verified pin.
+
+## Ultrasonic Sensor & 0.96" I2C OLED Setup (Phase 8)
+
+### 1. Hardware Wiring & Voltage Safety
+
+#### A. 0.96-inch 128×64 I2C OLED Display (Verify Specs First)
+- **Verify Before Connecting:**
+  1. Check your specific OLED module's PCB label/datasheet to confirm whether `VCC` accepts **5V** (onboard 3.3V regulator) or requires **3.3V only**. Do **not** assume 5V tolerance without checking.
+  2. Confirm the controller IC is **SSD1306** (e.g. not SH1106) before using the `Adafruit SSD1306` library.
+- **Wiring (Arduino Uno R3):**
+  - `GND` → Arduino `GND`
+  - `VCC` → Verified compatible supply (`5V` only if onboard regulator supports 5V, otherwise `3.3V`)
+  - `SCL` → Arduino `A5` (pin `19` / Sensor Shield I2C `SCL`)
+  - `SDA` → Arduino `A4` (pin `18` / Sensor Shield I2C `SDA`)
+- **Pin note:** Do **not** assign pins `18` (`A4`) or `19` (`A5`) to servos or the ultrasonic sensor when using the I2C OLED.
+
+#### B. HC-SR04 Ultrasonic Distance Sensor
+- `VCC` → Arduino `5V`
+- `GND` → Arduino `GND`
+- `TRIG` → Configurable free digital pin (set `ULTRASONIC_TRIG_PIN` in `.env`; avoid `0`, `1`, `A4`, `A5`, and your servo pin)
+- `ECHO` → Configurable free digital pin (confirm your module is standard 5V HC-SR04 so `ECHO` is compatible with Arduino Uno R3)
+
+### 2. Required Arduino IDE Libraries & Firmware Upload
+
+1. After confirming your OLED controller is **SSD1306**, open **Sketch → Include Library → Manage Libraries...** in Arduino IDE.
+2. Install **`Adafruit SSD1306`** and **`Adafruit GFX Library`**.
+3. Re-upload `arduino/emma_arduino/emma_arduino.ino` (`115200` baud) to your Arduino Uno R3 and close Serial Monitor afterward.
+
+### 3. Configuration (`.env`) & Separate Testing Instructions
+
+Optional `.env` settings (leave pins/address blank until verified):
+```ini
+ULTRASONIC_TRIG_PIN=
+ULTRASONIC_ECHO_PIN=
+ULTRASONIC_OBSTACLE_CM=25.0
+OLED_I2C_ADDRESS=
+```
+
+1. **Run automated mocked tests (no hardware required):**
+   ```powershell
+   .\.venv\Scripts\python.exe -m pytest tests\test_sensor_controller.py tests\test_display_controller.py -v
+   ```
+2. **Test the HC-SR04 Ultrasonic Sensor separately** *(replace `COM3`, `6`, `7` with your verified port and pins)*:
+   ```powershell
+   .\.venv\Scripts\python.exe -m tests.test_sensor_controller --port COM3 --trig 6 --echo 7
+   ```
+3. **Scan the I2C bus first to check the OLED's actual address (without assuming `0x3C`):**
+   ```powershell
+   .\.venv\Scripts\python.exe -m tests.test_display_controller --port COM3 --scan
+   ```
+4. **Test the 0.96" I2C OLED separately** *(auto-scans address if `--addr` is omitted, or pass `--addr 0x3C` / `0x3D`)*:
+   ```powershell
+   .\.venv\Scripts\python.exe -m tests.test_display_controller --port COM3
+   ```
+
+## Voice-Controlled Movements Setup & Calibration (Phase 9)
+
+### 1. Supported Voice Commands
+
+| Structured Intent | Example Spoken / Typed Phrases |
+| :--- | :--- |
+| `STOP` *(highest priority)* | `"stop"`, `"emergency stop"`, `"halt"`, `"freeze"`, `"stop moving"`, `"stop Emma"` |
+| `MOVE_LEFT_HAND` | `"move left hand"`, `"raise your left hand"`, `"wave left arm"` |
+| `MOVE_RIGHT_HAND` | `"move right hand"`, `"raise your right hand"`, `"wave right arm"` |
+| `LOOK_LEFT` | `"look left"`, `"turn your head left"`, `"head left"` |
+| `LOOK_RIGHT` | `"look right"`, `"turn your head right"`, `"head right"` |
+| `RETURN_TO_NEUTRAL` | `"return to neutral"`, `"center yourself"`, `"reset position"` |
+| `CHECK_DISTANCE` | `"check distance"`, `"what is the distance"`, `"check obstacle"` |
+| `CHECK_STATUS` | `"check status"`, `"system status"`, `"robot status"` |
+
+General questions still go to OpenAI (`EmmaBrain`), and AI-generated text is **never** executed as hardware commands.
+
+### 2. Multi-Servo Hardware Configuration (`.env`)
+
+All servo pins and neutral positions are **configurable** (left blank until verified):
+
+```ini
+LEFT_HAND_PIN=
+LEFT_HAND_MIN_ANGLE=45
+LEFT_HAND_MAX_ANGLE=135
+LEFT_HAND_NEUTRAL_ANGLE=90
+LEFT_HAND_ACTIVE_ANGLE=120
+
+RIGHT_HAND_PIN=
+RIGHT_HAND_MIN_ANGLE=45
+RIGHT_HAND_MAX_ANGLE=135
+RIGHT_HAND_NEUTRAL_ANGLE=90
+RIGHT_HAND_ACTIVE_ANGLE=60
+
+HEAD_PIN=
+HEAD_MIN_ANGLE=45
+HEAD_MAX_ANGLE=135
+HEAD_NEUTRAL_ANGLE=90
+HEAD_LEFT_ANGLE=120
+HEAD_RIGHT_ANGLE=60
+```
+
+### 3. Servo Calibration Instructions (Before Attaching Limbs)
+
+1. Verify your **external regulated 5–6V power supply** (capable of supplying all 3 MG995 servos simultaneously) and **common `GND`** to Arduino `GND`. Never power MG995 servos from Arduino `5V`.
+2. Test **one servo at a time without mechanical load** using `tests.test_servo_controller` to find its exact safe `MIN_ANGLE`, `MAX_ANGLE`, `NEUTRAL_ANGLE`, and target angle.
+3. Only after each joint moves smoothly without binding, attach the physical horns/arms/head and save those calibrated angles into `.env`.
+
+### 4. Safe Operating & Testing Commands
+
+- **Hardware is disabled by default:** Running `emma_main.py` normally does **not** connect to Arduino or move servos.
+- **No automatic movement on startup or unknown faces:** Even with `--enable-hardware`, servos stay at neutral without automatic sweeps, and unknown faces never trigger movement.
+- **Run Phase 9 unit & mocked integration tests (no hardware required):**
+  ```powershell
+  .\.venv\Scripts\python.exe -m pytest tests\test_voice_movements.py tests\test_phase9_integration.py -v
+  .\.venv\Scripts\python.exe -m tests.test_phase9_integration --mode mocked
+  .\.venv\Scripts\python.exe -m tests.test_phase9_integration --mode disabled
+  ```
+- **Run EMMA with voice + hardware opt-in** *(only after wiring & calibration are verified)*:
+  ```powershell
+  .\.venv\Scripts\python.exe emma_main.py --mode auto --enable-hardware
+  ```
+  Say **`stop`** / **`emergency stop`** anytime to detach all servos immediately, or **`stop Emma`** / **`Ctrl+C`** to stop hardware and exit.
+
+### 5. Troubleshooting
+
+- **"Arduino is not connected" when giving a voice command:** Pass `--enable-hardware` when starting `emma_main.py`, verify `ARDUINO_PORT` in `.env`, and close Arduino Serial Monitor.
+- **"Another movement is still running":** Wait for the current smooth movement to finish, or say **`stop`** to cancel immediately.
+- **"Ultrasonic reading is invalid or timed out":** Check `ULTRASONIC_TRIG_PIN`, `ULTRASONIC_ECHO_PIN`, and wiring—EMMA will **not** assume the path is clear on invalid sensor data.
+- **Servos reset or stutter when moving multiple joints:** Your external 5–6V supply current is too low for simultaneous MG995 loads, or common `GND` is loose.
+
+## Complete System Check & Step-by-Step Verification (Phase 10)
+
+1. **Run the complete automated test suite (no hardware needed):**
+   ```powershell
+   .\.venv\Scripts\python.exe -m pytest tests -v
+   ```
+2. **Run EMMA's built-in 6-part system health check:**
+   ```powershell
+   .\.venv\Scripts\python.exe emma_main.py --check
+   ```
+   Add `--enable-vision` to include a single built-in camera snapshot check, and `--enable-hardware` (on the PC with your flashed Arduino connected) to verify `PING`/`PONG` and configured pins.
+3. **Run the full integrated EMMA loop:**
+   - Software-only (AI + Voice + Memory + Emotion):
+     ```powershell
+     .\.venv\Scripts\python.exe emma_main.py --mode auto
+     ```
+   - Full robot (after verifying all physical wiring, external 5–6V servo supply, common `GND`, OLED voltage/controller, and calibrated joint limits in `.env`):
+     ```powershell
+     .\.venv\Scripts\python.exe emma_main.py --mode auto --enable-hardware --enable-vision
+     ```
