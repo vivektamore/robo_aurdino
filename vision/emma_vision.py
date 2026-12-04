@@ -1,1 +1,348 @@
+"""EMMA's initial vision system using the laptop's built-in camera.
 
+Phase 5: Opens the built-in laptop camera via OpenCV, detects faces with
+OpenCV's Haar Cascade classifier, draws bounding boxes, displays the live
+feed with face count, and closes cleanly when 'Q' is pressed.
+
+Note: Keeps camera processing strictly separate from AI brain, voice, and
+hardware modules. Integrates local face recognition using `vision.face_recognition`.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, List, Optional, Sequence, Tuple
+
+import cv2
+
+from config.settings import EmmaSettings, load_settings
+from vision.face_recognition import FaceRecognizer
+
+FaceBox = Tuple[int, int, int, int]
+
+DEFAULT_WINDOW_NAME = "EMMA Vision - Built-in Camera (Press Q to Quit)"
+HAAR_CASCADE_FILENAME = "haarcascade_frontalface_default.xml"
+
+
+class EmmaVisionError(Exception):
+    """Base exception for EMMA vision and camera errors."""
+
+
+class CameraPermissionError(EmmaVisionError):
+    """Raised when Windows or the OS blocks camera access permissions."""
+
+
+class CameraInUseError(EmmaVisionError):
+    """Raised when the camera is already occupied by another application."""
+
+
+class CameraUnavailableError(EmmaVisionError):
+    """Raised when the built-in laptop camera cannot be opened or found."""
+
+
+def get_default_cascade_path() -> Path:
+    """Return the path to OpenCV's built-in Haar Cascade face detector XML."""
+    data_module = getattr(cv2, "data", None)
+    cascades_dir = getattr(data_module, "haarcascades", "") if data_module else ""
+    if not cascades_dir:
+        raise EmmaVisionError(
+            "OpenCV Haar Cascade data directory is missing. "
+            "Ensure 'opencv-python>=4.9.0,<5.0.0' is installed."
+        )
+    return Path(cascades_dir) / HAAR_CASCADE_FILENAME
+
+
+def load_face_detector(cascade_path: Optional[Path] = None) -> Any:
+    """Load and validate OpenCV's Haar Cascade frontal face detector."""
+    target_path = cascade_path if cascade_path is not None else get_default_cascade_path()
+    if not target_path.exists():
+        raise EmmaVisionError(
+            f"Haar Cascade file not found at '{target_path}'. "
+            "Reinstall 'opencv-python>=4.9.0,<5.0.0'."
+        )
+
+    classifier_cls = getattr(cv2, "CascadeClassifier", None)
+    if classifier_cls is None:
+        raise EmmaVisionError(
+            "cv2.CascadeClassifier is unavailable in the installed OpenCV build. "
+            "Install 'opencv-python>=4.9.0,<5.0.0'."
+        )
+
+    detector = classifier_cls(str(target_path))
+    if detector.empty():
+        raise EmmaVisionError(
+            f"Failed to load Haar Cascade classifier from '{target_path}'."
+        )
+    return detector
+
+
+def _classify_camera_exception(exc: Exception, camera_index: int) -> EmmaVisionError:
+    """Convert low-level OS/OpenCV exceptions into clear camera errors."""
+    msg = str(exc).lower()
+    if isinstance(exc, PermissionError) or any(
+        token in msg for token in ("permission", "access denied", "not authorized", "privacy")
+    ):
+        return CameraPermissionError(
+            f"Camera permission denied for built-in camera (index {camera_index}). "
+            "Check Windows Settings -> Privacy & security -> Camera."
+        )
+    if any(token in msg for token in ("in use", "busy", "occupied", "resource")):
+        return CameraInUseError(
+            f"Built-in camera (index {camera_index}) appears to be in use by another app. "
+            "Close apps like Camera, Zoom, or Teams and try again."
+        )
+    return CameraUnavailableError(
+        f"Could not access built-in camera (index {camera_index}): {exc}"
+    )
+
+
+def start_camera(camera_index: int = 0) -> Any:
+    """Open the laptop's built-in camera and verify a frame can be captured."""
+    if camera_index < 0:
+        raise CameraUnavailableError(
+            f"Invalid camera index {camera_index}. Use 0 for the built-in laptop camera."
+        )
+
+    try:
+        capture = cv2.VideoCapture(camera_index)
+    except Exception as exc:
+        raise _classify_camera_exception(exc, camera_index) from exc
+
+    if capture is None or not capture.isOpened():
+        if capture is not None:
+            try:
+                capture.release()
+            except Exception:
+                pass
+        raise CameraUnavailableError(
+            f"Built-in camera (index {camera_index}) could not be opened. "
+            "Verify that the camera is enabled, not blocked by Windows privacy settings, "
+            "and not currently in use by another application."
+        )
+
+    try:
+        ok, frame = capture.read()
+    except Exception as exc:
+        stop_camera(capture, destroy_windows=False)
+        raise _classify_camera_exception(exc, camera_index) from exc
+
+    if not ok or frame is None:
+        stop_camera(capture, destroy_windows=False)
+        raise CameraInUseError(
+            f"Built-in camera (index {camera_index}) opened but could not deliver frames. "
+            "It may be in use by another application or blocked by camera privacy settings."
+        )
+
+    return capture
+
+
+def stop_camera(capture: Optional[Any], destroy_windows: bool = True) -> None:
+    """Safely release the camera capture handle and close OpenCV windows."""
+    if capture is not None:
+        try:
+            capture.release()
+        except Exception:
+            pass
+
+    if destroy_windows:
+        try:
+            cv2.destroyAllWindows()
+        except Exception:
+            pass
+
+
+def detect_faces(frame: Any, face_detector: Any) -> List[FaceBox]:
+    """Detect faces in a BGR video frame and return (x, y, w, h) rectangles."""
+    if frame is None:
+        return []
+
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    raw_faces = face_detector.detectMultiScale(
+        gray,
+        scaleFactor=1.1,
+        minNeighbors=5,
+        minSize=(40, 40),
+    )
+    return [(int(x), int(y), int(w), int(h)) for (x, y, w, h) in raw_faces]
+
+
+def annotate_frame(
+    frame: Any,
+    faces: Sequence[FaceBox],
+    labels: Optional[Sequence[str]] = None,
+) -> Any:
+    """Draw face rectangles, recognition labels, and face count onto a copy."""
+    annotated = frame.copy()
+    for idx, (x, y, w, h) in enumerate(faces):
+        label = labels[idx] if labels is not None and idx < len(labels) else None
+        is_unknown = label is None or label.startswith("Unknown")
+        box_color = (0, 200, 255) if (label is not None and is_unknown) else (0, 255, 0)
+        cv2.rectangle(annotated, (x, y), (x + w, y + h), box_color, 2)
+
+        if label is not None:
+            text_y = max(20, y - 10)
+            cv2.putText(
+                annotated,
+                label,
+                (x, text_y),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.7,
+                box_color,
+                2,
+                cv2.LINE_AA,
+            )
+
+    count_text = f"Faces detected: {len(faces)}"
+    cv2.putText(
+        annotated,
+        count_text,
+        (12, 30),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.8,
+        (0, 255, 0),
+        2,
+        cv2.LINE_AA,
+    )
+    cv2.putText(
+        annotated,
+        "Press Q to quit",
+        (12, 60),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.6,
+        (255, 255, 255),
+        1,
+        cv2.LINE_AA,
+    )
+    return annotated
+
+
+class EmmaVision:
+    """Manages EMMA's built-in laptop camera and Haar Cascade face detection."""
+
+    def __init__(
+        self,
+        settings: Optional[EmmaSettings] = None,
+        camera_index: Optional[int] = None,
+        window_name: str = DEFAULT_WINDOW_NAME,
+        cascade_path: Optional[Path] = None,
+        recognizer: Optional[FaceRecognizer] = None,
+        enable_recognition: bool = True,
+    ) -> None:
+        self.settings = settings if settings is not None else load_settings()
+        self.camera_index = (
+            camera_index if camera_index is not None else self.settings.camera_index
+        )
+        self.window_name = window_name
+        self.cascade_path = cascade_path
+        self._capture: Optional[Any] = None
+        self._face_detector: Optional[Any] = None
+        self._recognizer: Optional[FaceRecognizer] = (
+            recognizer
+            if recognizer is not None
+            else (
+                FaceRecognizer(threshold=self.settings.face_recognition_threshold)
+                if enable_recognition
+                else None
+            )
+        )
+
+    @property
+    def is_running(self) -> bool:
+        """Return True if the camera capture handle is currently open."""
+        return bool(self._capture is not None and self._capture.isOpened())
+
+    def start_camera(self) -> Any:
+        """Load the face detector and open the built-in laptop camera."""
+        if self._face_detector is None:
+            self._face_detector = load_face_detector(self.cascade_path)
+        if self._capture is None or not self._capture.isOpened():
+            self._capture = start_camera(self.camera_index)
+        return self._capture
+
+    def stop_camera(self) -> None:
+        """Release the camera and close any open preview windows."""
+        stop_camera(self._capture, destroy_windows=True)
+        self._capture = None
+
+    def process_frame(self, frame: Any) -> Tuple[Any, List[FaceBox]]:
+        """Detect and optionally recognize faces in one frame."""
+        if self._face_detector is None:
+            self._face_detector = load_face_detector(self.cascade_path)
+        faces = detect_faces(frame, self._face_detector)
+
+        labels: Optional[List[str]] = None
+        if self._recognizer is not None and faces:
+            matches = self._recognizer.recognize_faces_in_frame(frame, faces)
+            labels = [
+                f"{match['name']} ({float(match['confidence']):.2f})"
+                for match in matches
+            ]
+
+        annotated = annotate_frame(frame, faces, labels=labels)
+        return annotated, faces
+
+    def run(self, max_frames: Optional[int] = None) -> int:
+        """Run the single live camera capture loop until 'Q' is pressed."""
+        frame_count = 0
+        try:
+            capture = self.start_camera()
+            while True:
+                if max_frames is not None and frame_count >= max_frames:
+                    break
+
+                ok, frame = capture.read()
+                if not ok or frame is None:
+                    raise CameraInUseError(
+                        "Lost video stream from the built-in camera. "
+                        "Another application may have taken control or the camera disconnected."
+                    )
+
+                annotated, _ = self.process_frame(frame)
+                cv2.imshow(self.window_name, annotated)
+                frame_count += 1
+
+                key = cv2.waitKey(1) & 0xFF
+                if key in (ord("q"), ord("Q")):
+                    break
+
+                try:
+                    if cv2.getWindowProperty(self.window_name, cv2.WND_PROP_VISIBLE) < 1:
+                        break
+                except Exception:
+                    pass
+        finally:
+            self.stop_camera()
+
+        return frame_count
+
+
+def run_camera_feed(
+    camera_index: Optional[int] = None,
+    window_name: str = DEFAULT_WINDOW_NAME,
+    max_frames: Optional[int] = None,
+) -> int:
+    """Convenience function to start, display, and safely close the camera feed."""
+    vision = EmmaVision(camera_index=camera_index, window_name=window_name)
+    return vision.run(max_frames=max_frames)
+
+
+def main() -> int:
+    """Run EMMA's live built-in camera face detection preview."""
+    settings = load_settings()
+    print(
+        f"Starting EMMA Vision on built-in camera (index {settings.camera_index}). "
+        "Press 'Q' in the video window to quit."
+    )
+    try:
+        run_camera_feed(camera_index=settings.camera_index)
+        return 0
+    except EmmaVisionError as exc:
+        print(f"[Vision Error] {exc}")
+        return 1
+    except KeyboardInterrupt:
+        print("\nEMMA Vision: Interrupted by user. Camera released.")
+        return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

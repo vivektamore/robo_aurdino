@@ -22,6 +22,9 @@ __pycache__/
 *.db
 *.sqlite
 *.sqlite3
+memory/emma_memory.json
+memory/*.tmp
+vision/known_faces/
 
 # Arduino Build Artifacts
 arduino/**/build/
