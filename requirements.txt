@@ -1,0 +1,23 @@
+# EMMA AI Humanoid Robot - Python Dependencies
+# Installed and verified in Phase 2.
+
+# Configuration & Environment
+python-dotenv>=1.0.0
+
+# AI Conversation
+openai>=1.0.0
+
+# Voice (Speech Recognition & Text-to-Speech)
+SpeechRecognition>=3.10.0
+pyttsx3>=2.90
+PyAudio>=0.2.14
+
+# Vision (Camera, Face Detection & Recognition)
+opencv-python>=4.9.0
+numpy>=1.26.0
+
+# Arduino USB Serial Communication
+pyserial>=3.5
+
+# Testing
+pytest>=8.0.0
