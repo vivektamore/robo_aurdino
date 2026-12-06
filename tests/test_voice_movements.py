@@ -49,6 +49,7 @@ class FakePhase9SerialPort:
         self,
         fail_sensor: bool = False,
         disconnect_on_next_write: bool = False,
+        distance_reply: bytes = b"OK:DISTANCE:42.0\n",
     ) -> None:
         self.is_open = True
         self.timeout = 2.0
@@ -58,6 +59,7 @@ class FakePhase9SerialPort:
         self.safe_stopped = False
         self.fail_sensor = fail_sensor
         self.disconnect_on_next_write = disconnect_on_next_write
+        self.distance_reply = distance_reply
 
     @property
     def in_waiting(self) -> int:
@@ -107,10 +109,17 @@ class FakePhase9SerialPort:
             else:
                 self.servos[sid]["angle"] = angle
                 self._rx_buffer.append(f"OK:SERVO_MOVE:{sid}:{angle}\n".encode("ascii"))
+        elif verb == "SERVO_STOP" and len(parts) == 2:
+            sid = parts[1]
+            if sid in self.servos:
+                self.servos[sid]["attached"] = False
+                self._rx_buffer.append(f"OK:SERVO_STOP:{sid}\n".encode("ascii"))
+            else:
+                self._rx_buffer.append(b"ERR:UNKNOWN_SERVO\n")
         elif verb == "ULTRASONIC_INIT" and len(parts) == 3:
             self._rx_buffer.append(f"OK:ULTRASONIC_INIT:{parts[1]}:{parts[2]}\n".encode("ascii"))
         elif verb == "READ_DISTANCE":
-            self._rx_buffer.append(b"ERR:SENSOR_TIMEOUT\n" if self.fail_sensor else b"OK:DISTANCE:42.0\n")
+            self._rx_buffer.append(b"ERR:SENSOR_TIMEOUT\n" if self.fail_sensor else self.distance_reply)
         elif verb == "I2C_SCAN":
             self._rx_buffer.append(b"OK:I2C_SCAN:0X3C\n")
         elif verb == "DISPLAY_INIT":
@@ -327,3 +336,109 @@ def test_wave_hello_intent_and_execution() -> None:
     assert any(cmd == "SERVO_MOVE LEFT_HAND 125" for cmd in port.sent_commands)
     assert port.servos["LEFT_HAND"]["angle"] == 85
     assert any(cmd == "DISPLAY_FIELD MODE WAVE_HELLO" for cmd in port.sent_commands)
+
+
+def test_spec_intents_and_critical_proximity_blocking() -> None:
+    port = FakePhase9SerialPort(distance_reply=b"OK:DISTANCE:6.5\n")
+    dispatcher, _ = _make_3servo_setup(port=port)
+
+    # New spec voice intents: LOOK_STRAIGHT, WAVE_BOTH_HANDS, CHECK_DISTANCE alias
+    straight_reply = dispatcher.handle_user_input("look straight")
+    assert straight_reply is not None and "straight" in straight_reply.lower()
+    assert port.servos["HEAD"]["angle"] == 90
+
+    both_reply = dispatcher.handle_user_input("wave both hands")
+    assert both_reply is not None and "both hands" in both_reply.lower()
+    assert any(cmd == "SERVO_MOVE LEFT_HAND 125" for cmd in port.sent_commands)
+    assert any(cmd == "SERVO_MOVE RIGHT_HAND 60" for cmd in port.sent_commands)
+
+    # Critical proximity (< 10 cm) blocks subsequent movement commands
+    dist_reply = dispatcher.handle_user_input("What is in front of you?")
+    assert dist_reply is not None and "critical proximity" in dist_reply.lower()
+    cmd_count_before_block = len(port.sent_commands)
+    blocked_reply = dispatcher.handle_user_input("move left hand")
+    assert blocked_reply is not None and "blocked" in blocked_reply.lower()
+    assert all(not cmd.startswith("SERVO_MOVE") for cmd in port.sent_commands[cmd_count_before_block:])
+
+    # STOP still works during obstacle block
+    stop_reply = dispatcher.handle_user_input("stop")
+    assert stop_reply is not None and "emergency stop" in stop_reply.lower()
+
+    # Valid clear reading >= 10 cm clears obstacle block
+    port2 = FakePhase9SerialPort(distance_reply=b"OK:DISTANCE:6.5\n")
+    dispatcher2, _ = _make_3servo_setup(port=port2)
+    dispatcher2.handle_user_input("check distance")
+    port2.distance_reply = b"OK:DISTANCE:35.0\n"
+    clear_reply = dispatcher2.handle_user_input("check distance")
+    assert clear_reply is not None and "35.0" in clear_reply
+    moved = dispatcher2.handle_user_input("move left hand")
+    assert moved is not None and "125 degrees" in moved
+
+
+def test_continuous_360_servo_detaches_on_idle_and_waves_with_timed_pulses() -> None:
+    port = FakePhase9SerialPort()
+    settings = EmmaSettings(
+        arduino_port="COM3",
+        head_pin=9,
+        head_min_angle=70,
+        head_max_angle=110,
+        head_neutral_angle=90,
+        head_left_angle=110,
+        head_right_angle=70,
+        head_continuous=False,
+        left_hand_pin=10,
+        left_hand_min_angle=60,
+        left_hand_max_angle=120,
+        left_hand_neutral_angle=90,
+        left_hand_active_angle=120,
+        left_hand_continuous=True,
+        left_hand_pulse_seconds=0.12,
+        right_hand_pin=11,
+        right_hand_min_angle=60,
+        right_hand_max_angle=120,
+        right_hand_neutral_angle=90,
+        right_hand_active_angle=60,
+        right_hand_continuous=True,
+        right_hand_pulse_seconds=0.25,
+    )
+    hw = EmmaHardware(settings=settings, boot_wait=0.0, serial_factory=lambda **kw: port)
+    hw.connect()
+
+    servo_ctrl = ServoController(hardware=hw, settings=settings, sleep_fn=lambda _d: None)
+    initialize_servos(servo_ctrl, build_joint_servo_configs(settings))
+
+    # 360-deg hands detach immediately after init so they stay still; 180-deg head stays attached at 90
+    assert port.servos["LEFT_HAND"]["attached"] is False
+    assert port.servos["RIGHT_HAND"]["attached"] is False
+    assert port.servos["HEAD"]["attached"] is True
+
+    mover = MovementController(servo_controller=servo_ctrl, settings=settings)
+    mover.wave_hello(waves=1)
+    assert port.servos["LEFT_HAND"]["attached"] is False
+    assert "SERVO_STOP LEFT_HAND" in port.sent_commands
+    assert any(cmd.startswith("SERVO_INIT LEFT_HAND 10 60 120 120") for cmd in port.sent_commands)
+    assert any(cmd.startswith("SERVO_INIT LEFT_HAND 10 60 120 60") for cmd in port.sent_commands)
+
+    # Emergency STOP still blocks subsequent continuous pulses
+    mover.stop_all_movements()
+    with pytest.raises(ServoEmergencyStopError):
+        mover.move_right_hand()
+
+
+def test_hinglish_voice_intents_match_allowed_movements() -> None:
+    assert recognize_voice_intent("left Hath ke upar karo").intent == "MOVE_LEFT_HAND"
+    assert recognize_voice_intent("right haath upar karo").intent == "MOVE_RIGHT_HAND"
+    assert recognize_voice_intent("left dekho").intent == "LOOK_LEFT"
+    assert recognize_voice_intent("right dekho").intent == "LOOK_RIGHT"
+    assert recognize_voice_intent("seedha dekho").intent == "LOOK_STRAIGHT"
+    assert recognize_voice_intent("dono hath hilao").intent == "WAVE_BOTH_HANDS"
+    assert recognize_voice_intent("hath hilao").intent == "WAVE_HELLO"
+    assert recognize_voice_intent("ruko").intent == "STOP"
+    # Natural word-order / STT variations
+    assert recognize_voice_intent("wave hand both").intent == "WAVE_BOTH_HANDS"
+    assert recognize_voice_intent("wave handle both").intent == "WAVE_BOTH_HANDS"
+    assert recognize_voice_intent("wave left").intent == "MOVE_LEFT_HAND"
+    assert recognize_voice_intent("wave right").intent == "MOVE_RIGHT_HAND"
+    assert recognize_voice_intent("look center").intent == "LOOK_STRAIGHT"
+    # Normal Hindi conversation must NOT trigger hardware movements
+    assert recognize_voice_intent("Aap kaise ho EMMA") is None

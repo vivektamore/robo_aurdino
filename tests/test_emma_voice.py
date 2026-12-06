@@ -109,3 +109,45 @@ def test_auto_mode_falls_back_to_text_when_microphone_unavailable(monkeypatch) -
     result = voice.listen(mode="auto")
     assert result == "typed fallback message"
     assert any("Switching to text input" in line for line in printed)
+
+
+def test_voice_recalibrates_when_energy_threshold_drifts_high(monkeypatch) -> None:
+    import speech_recognition as sr
+
+    class FakeSource:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    class FakeRecognizer:
+        def __init__(self) -> None:
+            self.energy_threshold = 2400.0
+            self.adjust_calls = 0
+
+        def adjust_for_ambient_noise(self, source, duration=0.5) -> None:
+            self.adjust_calls += 1
+            self.energy_threshold = 1800.0
+
+        def listen(self, source, timeout=None, phrase_time_limit=None):
+            return "audio-chunk"
+
+        def recognize_google(self, audio, language="en-US"):
+            return "wave hello"
+
+    monkeypatch.setattr(sr, "Microphone", lambda device_index=None: FakeSource())
+    rec = FakeRecognizer()
+    printed: List[str] = []
+    voice = EmmaVoice(
+        settings=EmmaSettings(voice_input_mode="voice", voice_language="en-IN"),
+        recognizer=rec,
+        tts_engine=FakeTTSEngine(),
+        print_fn=printed.append,
+    )
+    voice._mic_calibrated = True  # Even if already calibrated, >1200 triggers re-calibration + clamp
+
+    transcript = voice.listen_microphone()
+    assert transcript == "wave hello"
+    assert rec.adjust_calls == 1
+    assert rec.energy_threshold <= 900.0

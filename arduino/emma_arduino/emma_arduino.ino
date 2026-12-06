@@ -15,11 +15,19 @@
  *
  * CRITICAL SAFETY RULES:
  *   - NEVER power MG995 servos from the Arduino 5V pin.
- *   - Use an external regulated 5-6V servo supply with common GND.
+ *   - Use an external regulated 5-6V servo supply with common GND (SEL jumper OFF).
  *   - Verify your 0.96" SSD1306 OLED VCC voltage rating (3.3V vs 5V tolerant)
  *     and HC-SR04 5V compatibility before wiring.
  *   - Pins 0 and 1 are reserved for USB serial; A4 (18) and A5 (19) are used
  *     by I2C when the OLED is initialized.
+ *
+ * SENSOR SHIELD V5.0 PIN REFERENCE (configured dynamically via Python/.env):
+ *   - SVG 09 : Head MG995 servo
+ *   - SVG 10 : Left-hand MG995 servo
+ *   - SVG 11 : Right-hand MG995 servo
+ *   - D6 (S) : HC-SR04 TRIG
+ *   - D7 (S) : HC-SR04 ECHO
+ *   - IIC    : 0.96" I2C OLED (SDA=A4, SCL=A5, 0x3C)
  */
 
 #include <avr/pgmspace.h>

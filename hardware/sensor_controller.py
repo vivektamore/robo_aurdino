@@ -27,6 +27,73 @@ MAX_PIN = 19
 MIN_DISTANCE_CM = 2.0
 MAX_DISTANCE_CM = 400.0
 
+CRITICAL_PROXIMITY_CM = 10.0
+VERY_CLOSE_CM = 20.0
+NEARBY_CM = 50.0
+DETECTED_CM = 150.0
+FAR_CM = 200.0
+
+
+def classify_distance(distance_cm: Optional[float]) -> Dict[str, Any]:
+    """Classify HC-SR04 distance (or None on error) into safety/warning zones."""
+    if distance_cm is None or isinstance(distance_cm, bool) or not math.isfinite(float(distance_cm)):
+        return {
+            "zone": "SENSOR_ERROR",
+            "warning_label": "SENSOR_ERR",
+            "movement_blocked": True,
+            "obstacle_detected": True,
+            "message": "Sensor timeout or invalid reading; area cannot be assumed clear.",
+        }
+
+    dist = float(distance_cm)
+    if dist < CRITICAL_PROXIMITY_CM:
+        return {
+            "zone": "CRITICAL",
+            "warning_label": "CRITICAL",
+            "movement_blocked": True,
+            "obstacle_detected": True,
+            "message": f"Critical proximity at {dist:.1f} centimetres! Blocking movement.",
+        }
+    if dist < VERY_CLOSE_CM:
+        return {
+            "zone": "VERY_CLOSE",
+            "warning_label": "VERY_CLOSE",
+            "movement_blocked": False,
+            "obstacle_detected": True,
+            "message": f"Warning: object very close at {dist:.1f} centimetres.",
+        }
+    if dist < NEARBY_CM:
+        return {
+            "zone": "NEARBY",
+            "warning_label": "NEAR",
+            "movement_blocked": False,
+            "obstacle_detected": True,
+            "message": f"Object detected nearby at {dist:.1f} centimetres.",
+        }
+    if dist <= DETECTED_CM:
+        return {
+            "zone": "DETECTED",
+            "warning_label": "CLEAR",
+            "movement_blocked": False,
+            "obstacle_detected": False,
+            "message": f"Object detected at {dist:.1f} centimetres.",
+        }
+    if dist <= FAR_CM:
+        return {
+            "zone": "FAR",
+            "warning_label": "CLEAR",
+            "movement_blocked": False,
+            "obstacle_detected": False,
+            "message": f"Distant object at {dist:.1f} centimetres.",
+        }
+    return {
+        "zone": "CLEAR",
+        "warning_label": "CLEAR",
+        "movement_blocked": False,
+        "obstacle_detected": False,
+        "message": f"Path clear ({dist:.1f} centimetres).",
+    }
+
 
 class SensorControllerError(ArduinoHardwareError):
     """Base exception for EMMA ultrasonic sensor errors."""
@@ -209,6 +276,16 @@ class SensorController:
 
     def get_sensor_status(self, query_arduino: bool = False) -> Dict[str, Any]:
         """Return structured ultrasonic sensor status."""
+        if self._last_error:
+            zone_info = classify_distance(None)
+        elif self._last_distance_cm is not None:
+            zone_info = classify_distance(self._last_distance_cm)
+        else:
+            zone_info = {
+                "zone": "UNREAD",
+                "warning_label": "CLEAR",
+                "movement_blocked": False,
+            }
         status: Dict[str, Any] = {
             "initialized": self._initialized,
             "trig_pin": self._trig_pin,
@@ -216,6 +293,8 @@ class SensorController:
             "obstacle_threshold_cm": self.obstacle_threshold_cm,
             "last_distance_cm": self._last_distance_cm,
             "obstacle_detected": self._obstacle_detected,
+            "proximity_zone": zone_info["zone"],
+            "movement_blocked": zone_info["movement_blocked"],
             "last_error": self._last_error,
             "last_ack": self._last_ack,
         }

@@ -19,10 +19,12 @@ ALLOWED_VOICE_INTENTS = frozenset(
         "MOVE_RIGHT_HAND",
         "LOOK_LEFT",
         "LOOK_RIGHT",
+        "LOOK_STRAIGHT",
         "RETURN_TO_NEUTRAL",
         "CHECK_DISTANCE",
         "CHECK_STATUS",
         "WAVE_HELLO",
+        "WAVE_BOTH_HANDS",
     }
 )
 
@@ -76,21 +78,29 @@ _STOP_PATTERNS = (
     r"^abort$",
     r"^stop\s+(?:moving|all\s+movements?|movements?|servos?|motors?|everything|now)$",
     r"^(?:halt|freeze)\s+(?:moving|servos?|motors?|everything|now)$",
+    r"^(?:ruko|ruk\s+jao|band\s+karo|sab\s+(?:band\s+karo|roko))$",
+    r"^(?:hath|haath|motor|motors|servo|servos)\s+(?:roko|band\s+karo)$",
 )
 
 _INTENT_PATTERNS = (
     (
         "MOVE_LEFT_HAND",
         (
-            r"^(?:move|raise|lift|wave|extend|put\s+up)\s+(?:your\s+)?left\s+(?:hand|arm)$",
-            r"^left\s+(?:hand|arm)(?:\s+(?:up|move|wave))?$",
+            r"^(?:move|raise|lift|wave|extend|put\s+up)\s+(?:your\s+)?left(?:\s+(?:hand|hands|arm|arms|handle))?$",
+            r"^(?:move|raise|lift|wave|extend|put\s+up)\s+(?:hand|hands|arm|arms)\s+left$",
+            r"^left\s+(?:hand|hands|arm|arms)(?:\s+(?:up|move|wave))?$",
+            r"^(?:apna\s+|apni\s+)?(?:left|baya|bayan)\s+(?:hath|haath|hand|arm)(?:\s+(?:ko|ke))?\s+(?:upar|up|uthao|uthhao)(?:\s+(?:ki\s+taraf\s+)?(?:karo|kar|kardo|karna|uthao|uthhao))?$",
+            r"^(?:left|baya|bayan)\s+(?:hath|haath)\s+(?:hilao|hila|move\s+karo)$",
         ),
     ),
     (
         "MOVE_RIGHT_HAND",
         (
-            r"^(?:move|raise|lift|wave|extend|put\s+up)\s+(?:your\s+)?right\s+(?:hand|arm)$",
-            r"^right\s+(?:hand|arm)(?:\s+(?:up|move|wave))?$",
+            r"^(?:move|raise|lift|wave|extend|put\s+up)\s+(?:your\s+)?right(?:\s+(?:hand|hands|arm|arms|handle))?$",
+            r"^(?:move|raise|lift|wave|extend|put\s+up)\s+(?:hand|hands|arm|arms)\s+right$",
+            r"^right\s+(?:hand|hands|arm|arms)(?:\s+(?:up|move|wave))?$",
+            r"^(?:apna\s+|apni\s+)?(?:right|daya|dayan)\s+(?:hath|haath|hand|arm)(?:\s+(?:ko|ke))?\s+(?:upar|up|uthao|uthhao)(?:\s+(?:ki\s+taraf\s+)?(?:karo|kar|kardo|karna|uthao|uthhao))?$",
+            r"^(?:right|daya|dayan)\s+(?:hath|haath)\s+(?:hilao|hila|move\s+karo)$",
         ),
     ),
     (
@@ -98,6 +108,8 @@ _INTENT_PATTERNS = (
         (
             r"^(?:look|turn(?:\s+(?:your\s+)?head)?|rotate(?:\s+(?:your\s+)?head)?|face)(?:\s+to\s+the|\s+to)?\s+left$",
             r"^head\s+(?:to\s+the\s+)?left$",
+            r"^(?:left|baye|bayen|left\s+side)\s+dekho$",
+            r"^(?:apna\s+)?(?:sar|head)\s+(?:left|baye|bayen)\s+(?:ghumao|karo|turn\s+karo)$",
         ),
     ),
     (
@@ -105,6 +117,18 @@ _INTENT_PATTERNS = (
         (
             r"^(?:look|turn(?:\s+(?:your\s+)?head)?|rotate(?:\s+(?:your\s+)?head)?|face)(?:\s+to\s+the|\s+to)?\s+right$",
             r"^head\s+(?:to\s+the\s+)?right$",
+            r"^(?:right|daye|dayen|right\s+side)\s+dekho$",
+            r"^(?:apna\s+)?(?:sar|head)\s+(?:right|daye|dayen)\s+(?:ghumao|karo|turn\s+karo)$",
+        ),
+    ),
+    (
+        "LOOK_STRAIGHT",
+        (
+            r"^(?:look|face)\s+(?:straight(?:\s+ahead)?|forward|ahead|center)$",
+            r"^(?:center|straighten)\s+(?:your\s+)?head$",
+            r"^(?:turn\s+)?head\s+straight(?:\s+ahead)?$",
+            r"^(?:seedha|sidha|samne|saamne|aage)\s+dekho$",
+            r"^(?:apna\s+)?(?:sar|head)\s+(?:seedha|sidha)\s+karo$",
         ),
     ),
     (
@@ -114,6 +138,8 @@ _INTENT_PATTERNS = (
             r"^center\s+(?:yourself|head|hands|arms|all)$",
             r"^(?:neutral|center)\s+position$",
             r"^reset\s+(?:position|servos?|posture)$",
+            r"^(?:wapas|vapas)\s+(?:aao|jao)$",
+            r"^(?:neutral|normal)\s+(?:karo|position(?:\s+par\s+jao)?)$",
         ),
     ),
     (
@@ -122,6 +148,9 @@ _INTENT_PATTERNS = (
             r"^(?:check|measure|read|scan|get|what\s+is|whats)\s+(?:the\s+)?(?:ultrasonic\s+)?(?:distance|range|obstacle)$",
             r"^(?:is\s+there\s+)?(?:any\s+)?obstacle(?:\s+ahead|\s+in\s+front)?$",
             r"^how\s+far(?:\s+is\s+(?:the\s+)?(?:object|obstacle|wall))?$",
+            r"^(?:what\s+is|whats|anything)\s+in\s+front(?:\s+of\s+you)?$",
+            r"^(?:distance|duri)\s+check\s+karo$",
+            r"^(?:aage|samne|saamne)\s+(?:kya\s+hai|kitni\s+door\s+hai|koi\s+hai)$",
         ),
     ),
     (
@@ -130,6 +159,16 @@ _INTENT_PATTERNS = (
             r"^(?:check|show|report|give\s+me|what\s+is|whats)\s+(?:the\s+|your\s+)?(?:system|robot|hardware|servo|servos|connection)?\s*status$",
             r"^status(?:\s+report)?$",
             r"^are\s+you\s+connected$",
+            r"^status\s+(?:batao|dikhao|check\s+karo)$",
+        ),
+    ),
+    (
+        "WAVE_BOTH_HANDS",
+        (
+            r"^(?:wave|raise|lift|move)\s+(?:your\s+)?both(?:\s+(?:hands?|arms?|handles?))?$",
+            r"^(?:wave|raise|lift|move)\s+(?:your\s+)?(?:hands?|arms?|handles?)\s+both$",
+            r"^both\s+(?:hands?|arms?)(?:\s+(?:wave|up|move|raise|lift))?$",
+            r"^dono\s+(?:hath|haath|hands?|arms?)(?:\s+(?:ko|ke))?\s+(?:upar\s+karo|upar|hilao|hila|uthao|uthhao)$",
         ),
     ),
     (
@@ -138,6 +177,8 @@ _INTENT_PATTERNS = (
             r"^(?:say|give|do)\s+(?:hello|hi|a\s+wave|a\s+hand\s+wave)$",
             r"^wave(?:\s+(?:hello|hi|back|your\s+hands?|hands?|at\s+me))?$",
             r"^(?:greet\s+me|hello\s+wave)$",
+            r"^(?:hath|haath)\s+(?:hilao|hila)$",
+            r"^(?:hello\s+|hi\s+)?wave\s+karo$",
         ),
     ),
 )

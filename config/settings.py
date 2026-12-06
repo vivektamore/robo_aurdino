@@ -79,6 +79,7 @@ class EmmaSettings:
     voice_phrase_limit: int = 10
     voice_language: str = "en-US"
     voice_input_mode: str = "auto"
+    voice_mic_index: Optional[int] = None
     arduino_port: Optional[str] = None
     arduino_baud_rate: int = 115200
     arduino_timeout_seconds: float = 2.0
@@ -95,17 +96,23 @@ class EmmaSettings:
     left_hand_max_angle: int = 135
     left_hand_neutral_angle: int = 90
     left_hand_active_angle: int = 120
+    left_hand_continuous: bool = False
+    left_hand_pulse_seconds: float = 0.15
     right_hand_pin: Optional[int] = None
     right_hand_min_angle: int = 45
     right_hand_max_angle: int = 135
     right_hand_neutral_angle: int = 90
     right_hand_active_angle: int = 60
+    right_hand_continuous: bool = False
+    right_hand_pulse_seconds: float = 0.25
     head_pin: Optional[int] = None
     head_min_angle: int = 45
     head_max_angle: int = 135
     head_neutral_angle: int = 90
     head_left_angle: int = 120
     head_right_angle: int = 60
+    head_continuous: bool = False
+    head_pulse_seconds: float = 0.20
     ultrasonic_trig_pin: Optional[int] = None
     ultrasonic_echo_pin: Optional[int] = None
     ultrasonic_obstacle_cm: float = 25.0
@@ -172,6 +179,21 @@ def load_settings(env_path: Optional[Path] = None) -> EmmaSettings:
     hd_neutral = max(hd_min, min(hd_max, _parse_int(os.getenv("HEAD_NEUTRAL_ANGLE"), servo_neutral)))
     hd_left = max(hd_min, min(hd_max, _parse_int(os.getenv("HEAD_LEFT_ANGLE"), 120)))
     hd_right = max(hd_min, min(hd_max, _parse_int(os.getenv("HEAD_RIGHT_ANGLE"), 60)))
+
+    def _is_continuous(prefix: str) -> bool:
+        mode = os.getenv(f"{prefix}_MODE", "").strip().lower()
+        if mode in {"360", "continuous", "cont"}:
+            return True
+        if mode == "180":
+            return False
+        return _parse_bool(os.getenv(f"{prefix}_CONTINUOUS"), False)
+
+    lh_continuous = _is_continuous("LEFT_HAND")
+    rh_continuous = _is_continuous("RIGHT_HAND")
+    hd_continuous = _is_continuous("HEAD")
+    lh_pulse = _parse_float(os.getenv("LEFT_HAND_PULSE_SECONDS"), 0.15, min_value=0.05, max_value=2.0)
+    rh_pulse = _parse_float(os.getenv("RIGHT_HAND_PULSE_SECONDS"), 0.25, min_value=0.05, max_value=2.0)
+    hd_pulse = _parse_float(os.getenv("HEAD_PULSE_SECONDS"), 0.20, min_value=0.05, max_value=2.0)
     oled_raw = os.getenv("OLED_I2C_ADDRESS", "").strip().upper()
     oled_i2c_address: Optional[str] = None
     if oled_raw in {"0X3C", "0X3D"}:
@@ -190,6 +212,7 @@ def load_settings(env_path: Optional[Path] = None) -> EmmaSettings:
         voice_phrase_limit=_parse_int(os.getenv("VOICE_PHRASE_LIMIT"), 10),
         voice_language=os.getenv("VOICE_LANGUAGE", "en-US").strip() or "en-US",
         voice_input_mode=_parse_input_mode(os.getenv("VOICE_INPUT_MODE"), "auto"),
+        voice_mic_index=_optional_pin("VOICE_MIC_INDEX"),
         arduino_port=arduino_port,
         arduino_baud_rate=max(1, _parse_int(os.getenv("ARDUINO_BAUD_RATE"), 115200)),
         arduino_timeout_seconds=_parse_float(
@@ -214,17 +237,23 @@ def load_settings(env_path: Optional[Path] = None) -> EmmaSettings:
         left_hand_max_angle=lh_max,
         left_hand_neutral_angle=lh_neutral,
         left_hand_active_angle=lh_active,
+        left_hand_continuous=lh_continuous,
+        left_hand_pulse_seconds=lh_pulse,
         right_hand_pin=_optional_pin("RIGHT_HAND_PIN"),
         right_hand_min_angle=rh_min,
         right_hand_max_angle=rh_max,
         right_hand_neutral_angle=rh_neutral,
         right_hand_active_angle=rh_active,
+        right_hand_continuous=rh_continuous,
+        right_hand_pulse_seconds=rh_pulse,
         head_pin=_optional_pin("HEAD_PIN"),
         head_min_angle=hd_min,
         head_max_angle=hd_max,
         head_neutral_angle=hd_neutral,
         head_left_angle=hd_left,
         head_right_angle=hd_right,
+        head_continuous=hd_continuous,
+        head_pulse_seconds=hd_pulse,
         ultrasonic_trig_pin=ultrasonic_trig_pin,
         ultrasonic_echo_pin=ultrasonic_echo_pin,
         ultrasonic_obstacle_cm=_parse_float(

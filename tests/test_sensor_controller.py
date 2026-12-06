@@ -24,6 +24,7 @@ from hardware.sensor_controller import (
     SensorNotInitializedError,
     SensorReadError,
     SensorTimeoutError,
+    classify_distance,
     get_sensor_status,
     initialize_ultrasonic,
     is_obstacle_detected,
@@ -178,6 +179,20 @@ def test_ultrasonic_handles_timeout_out_of_range_and_stop_responsiveness() -> No
 
     # Emergency STOP still responds immediately after sensor errors
     assert ctrl.hardware.stop() == "OK:STOP"
+
+
+def test_classify_distance_bands() -> None:
+    assert classify_distance(None)["zone"] == "SENSOR_ERROR"
+    assert classify_distance(None)["movement_blocked"] is True
+    assert classify_distance(5.0)["zone"] == "CRITICAL"
+    assert classify_distance(5.0)["movement_blocked"] is True
+    assert classify_distance(15.0)["zone"] == "VERY_CLOSE"
+    assert classify_distance(15.0)["movement_blocked"] is False
+    assert classify_distance(35.0)["zone"] == "NEARBY"
+    assert classify_distance(100.0)["zone"] == "DETECTED"
+    assert classify_distance(175.0)["zone"] == "FAR"
+    assert classify_distance(250.0)["zone"] == "CLEAR"
+    assert classify_distance(250.0)["obstacle_detected"] is False
 
 
 def run_ultrasonic_hardware_test(

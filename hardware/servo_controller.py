@@ -62,6 +62,8 @@ class ServoConfig:
     max_angle: int = 135
     neutral_angle: int = 90
     default_speed_deg_per_sec: float = 30.0
+    continuous: bool = False
+    pulse_seconds: float = 0.2
 
 
 @dataclass
@@ -77,6 +79,7 @@ class ServoState:
     attached: bool
     stopped: bool
     last_ack: str = ""
+    continuous: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
         """Return a JSON-serializable copy of this servo's state."""
@@ -90,6 +93,7 @@ class ServoState:
             "attached": self.attached,
             "stopped": self.stopped,
             "last_ack": self.last_ack,
+            "continuous": self.continuous,
         }
 
 
@@ -151,6 +155,8 @@ def _validate_servo_config(config: ServoConfig) -> ServoConfig:
         )
     if config.default_speed_deg_per_sec <= 0:
         raise ServoConfigError("default_speed_deg_per_sec must be greater than 0.")
+    if isinstance(config.pulse_seconds, bool) or config.pulse_seconds <= 0:
+        raise ServoConfigError("pulse_seconds must be greater than 0.")
 
     return ServoConfig(
         servo_id=norm_id,
@@ -159,6 +165,8 @@ def _validate_servo_config(config: ServoConfig) -> ServoConfig:
         max_angle=max_a,
         neutral_angle=neutral_a,
         default_speed_deg_per_sec=float(config.default_speed_deg_per_sec),
+        continuous=bool(config.continuous),
+        pulse_seconds=float(config.pulse_seconds),
     )
 
 
@@ -275,6 +283,16 @@ class ServoController:
                     f"Unexpected SERVO_INIT acknowledgement from Arduino: '{ack}'."
                 )
 
+            attached_now = True
+            if cfg.continuous:
+                stop_ack = self.hardware.send_command(f"SERVO_STOP {cfg.servo_id}")
+                if stop_ack != f"OK:SERVO_STOP:{cfg.servo_id}":
+                    raise ArduinoCommandError(
+                        f"Unexpected SERVO_STOP acknowledgement from Arduino: '{stop_ack}'."
+                    )
+                ack = stop_ack
+                attached_now = False
+
             new_configs[cfg.servo_id] = cfg
             new_states[cfg.servo_id] = ServoState(
                 servo_id=cfg.servo_id,
@@ -283,9 +301,10 @@ class ServoController:
                 max_angle=cfg.max_angle,
                 neutral_angle=cfg.neutral_angle,
                 current_angle=cfg.neutral_angle,
-                attached=True,
+                attached=attached_now,
                 stopped=False,
                 last_ack=ack,
+                continuous=cfg.continuous,
             )
 
         self._configs = new_configs
@@ -308,12 +327,13 @@ class ServoController:
             )
 
         state = self._states[norm_id]
-        if state.stopped or not state.attached:
+        cfg = self._configs[norm_id]
+        if state.stopped or (not state.attached and not cfg.continuous):
             raise ServoEmergencyStopError(
                 f"Servo '{norm_id}' is stopped/detached. Call initialize_servos() first."
             )
 
-        return self._configs[norm_id], state
+        return cfg, state
 
     def move_servo(self, servo_id: str, angle: int) -> Dict[str, Any]:
         """Validate angle bounds and move one servo immediately."""
@@ -338,6 +358,65 @@ class ServoController:
         state.last_ack = ack
         return state.to_dict()
 
+    def pulse_servo(
+        self,
+        servo_id: str,
+        target_angle: int,
+        duration_seconds: Optional[float] = None,
+        check_stop_fn: Optional[Callable[[], bool]] = None,
+    ) -> Dict[str, Any]:
+        """Run one bounded timed pulse on a 360-deg servo, then detach so it stops."""
+        cfg, state = self._get_active_servo(servo_id)
+        validated_target = _validate_angle_value(target_angle)
+        if not (cfg.min_angle <= validated_target <= cfg.max_angle):
+            raise ServoValidationError(
+                f"Target angle {validated_target} for '{cfg.servo_id}' is outside safe limits "
+                f"[{cfg.min_angle}, {cfg.max_angle}]."
+            )
+
+        duration = float(duration_seconds) if duration_seconds is not None else cfg.pulse_seconds
+        if duration <= 0 or not math.isfinite(duration):
+            raise ServoValidationError("duration_seconds must be a positive finite number.")
+
+        init_cmd = (
+            f"SERVO_INIT {cfg.servo_id} {cfg.pin} "
+            f"{cfg.min_angle} {cfg.max_angle} {validated_target}"
+        )
+        ack = self.hardware.send_command(init_cmd)
+        if not ack.startswith(f"OK:SERVO_INIT:{cfg.servo_id}:"):
+            raise ArduinoCommandError(
+                f"Unexpected SERVO_INIT acknowledgement from Arduino: '{ack}'."
+            )
+        state.attached = True
+        state.current_angle = validated_target
+        state.last_ack = ack
+
+        start_time = self._time_fn()
+        try:
+            remaining = duration
+            while remaining > 0:
+                if self._emergency_stopped or (check_stop_fn is not None and check_stop_fn()):
+                    self.stop_all_servos()
+                    raise ServoEmergencyStopError(
+                        f"Timed pulse of '{cfg.servo_id}' aborted by emergency STOP."
+                    )
+                if (self._time_fn() - start_time) > max(duration * 3.0, 2.0):
+                    break
+                chunk = min(0.05, remaining)
+                self._sleep_fn(chunk)
+                remaining -= chunk
+        finally:
+            if not self._emergency_stopped and self.hardware.is_connected:
+                try:
+                    stop_ack = self.hardware.send_command(f"SERVO_STOP {cfg.servo_id}")
+                    state.attached = False
+                    state.stopped = False
+                    state.last_ack = stop_ack
+                except ArduinoHardwareError:
+                    pass
+
+        return state.to_dict()
+
     def move_servo_smoothly(
         self,
         servo_id: str,
@@ -349,6 +428,12 @@ class ServoController:
     ) -> Dict[str, Any]:
         """Move one servo gradually in small increments with timeout and STOP checks."""
         cfg, state = self._get_active_servo(servo_id)
+        if cfg.continuous:
+            return self.pulse_servo(
+                servo_id=cfg.servo_id,
+                target_angle=target_angle,
+                check_stop_fn=check_stop_fn,
+            )
         validated_target = _validate_angle_value(target_angle)
         if not (cfg.min_angle <= validated_target <= cfg.max_angle):
             raise ServoValidationError(

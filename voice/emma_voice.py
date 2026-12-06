@@ -8,6 +8,7 @@ a reliable text-input fallback when no microphone is available.
 from __future__ import annotations
 
 import string
+import time
 from typing import Any, Callable, Optional
 
 import pyttsx3
@@ -62,8 +63,15 @@ class EmmaVoice:
         self._tts_initialized = tts_engine is not None
         self._tts_failed = False
         self._mic_calibrated = False
+        self._last_spoke_at = 0.0
         self._input_fn = input_fn
         self._print_fn = print_fn
+
+        if recognizer is None:
+            self._recognizer.pause_threshold = 0.8
+            self._recognizer.phrase_threshold = 0.25
+            self._recognizer.non_speaking_duration = 0.4
+            self._recognizer.dynamic_energy_threshold = True
 
     def _ensure_tts_engine(self) -> Optional[Any]:
         """Initialize pyttsx3 lazily so missing audio drivers do not crash startup."""
@@ -102,6 +110,7 @@ class EmmaVoice:
         try:
             engine.say(cleaned)
             engine.runAndWait()
+            self._last_spoke_at = time.monotonic()
             return True
         except Exception as exc:
             self._print_fn(
@@ -112,7 +121,7 @@ class EmmaVoice:
     def is_microphone_available(self) -> bool:
         """Check whether at least one microphone input device can be opened."""
         try:
-            with sr.Microphone() as _:
+            with sr.Microphone(device_index=self.settings.voice_mic_index) as _:
                 return True
         except Exception:
             return False
@@ -124,11 +133,20 @@ class EmmaVoice:
         Raises EmmaMicrophoneUnavailableError if the microphone cannot be opened.
         Raises EmmaVoiceError on speech recognition service/network failures.
         """
+        if self._last_spoke_at > 0.0:
+            settle_remaining = 0.35 - (time.monotonic() - self._last_spoke_at)
+            if settle_remaining > 0.0:
+                time.sleep(settle_remaining)
+
         try:
-            with sr.Microphone() as source:
-                if not self._mic_calibrated:
+            with sr.Microphone(device_index=self.settings.voice_mic_index) as source:
+                current_threshold = getattr(self._recognizer, "energy_threshold", 300)
+                if not self._mic_calibrated or current_threshold > 1200:
                     self._print_fn("EMMA: Adjusting for background noise... please wait.")
-                    self._recognizer.adjust_for_ambient_noise(source, duration=0.5)
+                    self._recognizer.adjust_for_ambient_noise(source, duration=0.4)
+                    calibrated = getattr(self._recognizer, "energy_threshold", 300)
+                    if isinstance(calibrated, (int, float)):
+                        self._recognizer.energy_threshold = max(150.0, min(900.0, float(calibrated)))
                     self._mic_calibrated = True
 
                 self._print_fn("EMMA: Listening... (speak now)")
@@ -138,6 +156,8 @@ class EmmaVoice:
                     phrase_time_limit=self.settings.voice_phrase_limit,
                 )
         except sr.WaitTimeoutError:
+            if getattr(self._recognizer, "energy_threshold", 300) > 600:
+                self._mic_calibrated = False
             self._print_fn("[Voice] No speech detected before timeout.")
             return None
         except (OSError, AttributeError) as exc:
@@ -159,6 +179,8 @@ class EmmaVoice:
                 self._print_fn(f"You (voice): {cleaned}")
             return cleaned or None
         except sr.UnknownValueError:
+            if getattr(self._recognizer, "energy_threshold", 300) > 600:
+                self._mic_calibrated = False
             self._print_fn("[Voice] Sorry, I could not understand what was said.")
             return None
         except sr.RequestError as exc:

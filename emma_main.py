@@ -45,6 +45,7 @@ from hardware.movement_controller import (
 from hardware.sensor_controller import (
     SensorController,
     SensorControllerError,
+    classify_distance,
 )
 from hardware.servo_controller import (
     ServoController,
@@ -81,6 +82,8 @@ class EmmaCommandDispatcher:
         self.sensor_controller = sensor_controller
         self.display_controller = display_controller
         self.emotion = emotion if emotion is not None else EmmaEmotion()
+        self._obstacle_blocked: bool = False
+        self._obstacle_block_reason: str = ""
 
     def _is_connected(self) -> bool:
         return bool(self.hardware is not None and self.hardware.is_connected)
@@ -134,6 +137,15 @@ class EmmaCommandDispatcher:
             self._safe_update_display(connection_status="OFFLINE", operating_mode="NO_HW")
             return "Arduino is not connected. Movement commands cannot be executed."
 
+        if self._obstacle_blocked:
+            self._safe_update_display(operating_mode="OBSTACLE")
+            return (
+                f"Movement blocked for safety ({self._obstacle_block_reason}). "
+                "Clear the path and check distance first."
+            )
+
+        self._safe_update_display(operating_mode="MOVING")
+
         try:
             if intent_name == "MOVE_LEFT_HAND":
                 state = self.movement_controller.move_left_hand()
@@ -147,6 +159,9 @@ class EmmaCommandDispatcher:
             elif intent_name == "LOOK_RIGHT":
                 state = self.movement_controller.look_right()
                 msg = f"Turned head right to {state['current_angle']} degrees."
+            elif intent_name == "LOOK_STRAIGHT":
+                state = self.movement_controller.look_straight()
+                msg = f"Looking straight ahead at {state['current_angle']} degrees."
             elif intent_name == "RETURN_TO_NEUTRAL":
                 results = self.movement_controller.return_to_neutral()
                 count = len(results)
@@ -156,10 +171,18 @@ class EmmaCommandDispatcher:
                 servo_name = state.get("servo", {}).get("servo_id", "hand")
                 self.emotion.set_emotion("happy", "Friendly hello wave")
                 msg = f"Hello! Nice to see you. Waved {servo_name.lower().replace('_', ' ')}."
+            elif intent_name == "WAVE_BOTH_HANDS":
+                self.movement_controller.wave_both_hands()
+                self.emotion.set_emotion("happy", "Waved both hands")
+                msg = "Hello! I'm waving with both hands!"
             else:
                 return f"Command '{intent_name}' is not supported."
 
-            mode_label = "WAVE_HELLO" if intent_name == "WAVE_HELLO" else "VOICE_CTRL"
+            mode_label = (
+                "WAVE_HELLO"
+                if intent_name in ("WAVE_HELLO", "WAVE_BOTH_HANDS")
+                else "VOICE_CTRL"
+            )
             self._safe_update_display(
                 connection_status="ONLINE",
                 servo_controller_status=self.movement_controller.get_movement_status(),
@@ -190,18 +213,29 @@ class EmmaCommandDispatcher:
 
         try:
             dist_cm = self.sensor_controller.read_distance()
-            obstacle = self.sensor_controller.is_obstacle_detected(distance_cm=dist_cm)
+            zone = classify_distance(dist_cm)
+            obstacle = self.sensor_controller.is_obstacle_detected(distance_cm=dist_cm) or bool(
+                zone["obstacle_detected"]
+            )
+            self._obstacle_blocked = bool(zone["movement_blocked"])
+            self._obstacle_block_reason = zone["message"] if self._obstacle_blocked else ""
             self.emotion.update_from_sensor(obstacle_detected=obstacle, valid_reading=True)
             self._safe_update_display(
                 connection_status="ONLINE",
                 distance_cm=dist_cm,
                 obstacle_warning=obstacle,
-                operating_mode="SCAN_DIST",
+                operating_mode="OBSTACLE" if obstacle else "SCAN_DIST",
             )
+            if self._obstacle_blocked:
+                return f"Warning: {zone['message']}"
             if obstacle:
                 return f"Obstacle detected at {dist_cm:.1f} centimetres."
+            if zone["zone"] in ("DETECTED", "FAR"):
+                return f"Distance is {dist_cm:.1f} centimetres. {zone['message']}"
             return f"Distance is {dist_cm:.1f} centimetres. No obstacle within warning range."
         except (SensorControllerError, ArduinoHardwareError) as exc:
+            self._obstacle_blocked = True
+            self._obstacle_block_reason = "ultrasonic sensor timeout or error"
             self.emotion.update_from_sensor(obstacle_detected=True, valid_reading=False)
             self._safe_update_display(
                 operating_mode="SENSOR_ERR",
@@ -254,6 +288,10 @@ class EmmaCommandDispatcher:
             and self.servo_controller.emergency_stopped
         ):
             return f"{greeting_prefix}Emergency stop is active, keeping hands still."
+
+        if self._obstacle_blocked:
+            self._safe_update_display(operating_mode="OBSTACLE")
+            return f"{greeting_prefix}Movement blocked for safety ({self._obstacle_block_reason})."
 
         self.emotion.set_emotion("happy", "User waved at camera")
 
@@ -468,6 +506,11 @@ def run_conversation_loop(
     voice.speak("Hello! I am EMMA. Say or type 'stop Emma' whenever you want to exit.")
 
     while True:
+        if not (
+            active_dispatcher.servo_controller is not None
+            and active_dispatcher.servo_controller.emergency_stopped
+        ):
+            active_dispatcher._safe_update_display(operating_mode="LISTENING")
         try:
             user_text = voice.listen(mode=mode)
         except EmmaVoiceError as exc:
@@ -493,6 +536,7 @@ def run_conversation_loop(
             continue
 
         active_dispatcher.emotion.update_from_text(user_text)
+        active_dispatcher._safe_update_display(operating_mode="THINKING")
 
         try:
             reply = brain.ask(user_text)
@@ -501,6 +545,7 @@ def run_conversation_loop(
             voice.speak("I had trouble reaching my AI service. Please check the error message.")
             continue
 
+        active_dispatcher._safe_update_display(operating_mode="SPEAKING")
         voice.speak(reply)
 
 
