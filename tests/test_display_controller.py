@@ -69,6 +69,11 @@ class FakePhase8SerialPort:
         elif upper.startswith("DISPLAY_FIELD "):
             key = upper.split(" ", 2)[1]
             self._rx_buffer.append(f"OK:DISPLAY_FIELD:{key}\n".encode("ascii"))
+        elif upper.startswith("DISPLAY_FACE "):
+            expr = upper.split(" ")[1]
+            self._rx_buffer.append(f"OK:DISPLAY_FACE:{expr}\n".encode("ascii"))
+        elif upper == "DISPLAY_BLINK":
+            self._rx_buffer.append(b"OK:DISPLAY_BLINK\n")
         elif upper == "DISPLAY_CLEAR":
             self._rx_buffer.append(b"OK:DISPLAY_CLEAR\n")
         elif upper.startswith("ULTRASONIC_INIT "):
@@ -101,12 +106,17 @@ def test_display_command_validation() -> None:
     assert validate_command("i2c_scan") == "I2C_SCAN"
     assert validate_command("display_init 0x3c") == "DISPLAY_INIT 0X3C"
     assert validate_command("display_field conn Online") == "DISPLAY_FIELD CONN Online"
+    assert validate_command("display_face happy") == "DISPLAY_FACE HAPPY"
+    assert validate_command("display_face thinking left") == "DISPLAY_FACE THINKING LEFT"
+    assert validate_command("display_blink") == "DISPLAY_BLINK"
     assert validate_command("DISPLAY_CLEAR") == "DISPLAY_CLEAR"
 
     for bad in (
         "DISPLAY_INIT 0x99",
         "DISPLAY_FIELD BADKEY Hello",
         "DISPLAY_FIELD CONN " + ("X" * 25),
+        "DISPLAY_FACE ANGRY",
+        "DISPLAY_FACE HAPPY UP",
     ):
         with pytest.raises(ArduinoCommandError):
             validate_command(bad)

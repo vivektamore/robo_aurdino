@@ -43,6 +43,18 @@ const unsigned long ULTRASONIC_TIMEOUT_US = 25000UL;  // 25 ms max so STOP stays
 
 const uint8_t OLED_WIDTH = 128;
 const uint8_t OLED_PAGES = 8;
+const uint8_t OLED_FACE_PAGES = 6; // Pages 0..5 = 128x48 animated eyes; Pages 6..7 = 128x16 status strip
+
+enum FaceExpr : uint8_t {
+  FACE_NORMAL = 0,
+  FACE_HAPPY = 1,
+  FACE_CURIOUS = 2,
+  FACE_LISTENING = 3,
+  FACE_THINKING = 4,
+  FACE_ALERT = 5,
+  FACE_CONFUSED = 6,
+  FACE_SLEEP = 7
+};
 
 // Compact 5x7 ASCII font (0x20..0x7E) stored in Flash (PROGMEM) so OLED text uses 0 bytes SRAM.
 const uint8_t OLED_FONT_5X7[95][5] PROGMEM = {
@@ -151,8 +163,8 @@ const uint8_t SSD1306_INIT_CMDS[] PROGMEM = {
   0x40,       // Start line = 0
   0x8D, 0x14, // Enable charge pump (internal VCC)
   0x20, 0x02, // Page Addressing Mode
-  0xA0,       // Segment normal (180-deg flip for pins-bottom mount)
-  0xC0,       // COM output scan normal (180-deg flip for pins-bottom mount)
+  0xA1,       // Segment remap (standard orientation, flipped 180 deg from 0xA0/0xC0)
+  0xC8,       // COM output scan remapped (standard orientation)
   0xDA, 0x12, // COM pins hardware configuration (128x64)
   0x81, 0xCF, // Contrast control
   0xD9, 0xF1, // Pre-charge period
@@ -186,6 +198,25 @@ int8_t ultrasonicEchoPin = -1;
 
 bool oledInitialized = false;
 uint8_t oledI2cAddr = 0x3C;
+
+FaceExpr currentFaceExpr = FACE_NORMAL;
+int8_t faceGazeX = 0;       // -4..+4 horizontal look offset
+int8_t faceGazeY = 0;       // -2..+2 vertical look offset
+int8_t targetGazeX = 0;
+uint8_t blinkStage = 0;     // 0=open, 1=half-closed, 2=closed
+uint8_t animStep = 0;
+bool faceDirty = false;
+bool statusDirty = false;
+
+unsigned long nextBlinkMs = 3200UL;
+unsigned long blinkStepMs = 0UL;
+unsigned long nextAnimMs = 600UL;
+
+char oledConn[16] = "ONLINE";
+char oledDist[12] = "--";
+char oledWarn[18] = "CLEAR";
+char oledServo[14] = "IDLE";
+char oledMode[14] = "READY";
 
 void initServoSlots() {
   for (size_t i = 0; i < EMMA_MAX_SERVOS; i++) {
@@ -318,18 +349,239 @@ void drawOledPageRow(uint8_t page, PGM_P prefix_P, const char *valueText, bool v
   }
 }
 
+bool isInsideRoundedBox(int16_t dx, int16_t dy, int16_t hw, int16_t hh, int16_t r) {
+  int16_t adx = (dx < 0) ? -dx : dx;
+  int16_t ady = (dy < 0) ? -dy : dy;
+  if (adx > hw || ady > hh) {
+    return false;
+  }
+  int16_t ix = hw - r;
+  int16_t iy = hh - r;
+  if (adx <= ix || ady <= iy) {
+    return true;
+  }
+  int16_t cx = adx - ix;
+  int16_t cy = ady - iy;
+  return (cx * cx + cy * cy) <= (r * r);
+}
+
+bool renderSingleEyePixel(int16_t x, int16_t y, bool isLeft) {
+  int16_t cx = (isLeft ? 38 : 90) + faceGazeX;
+  int16_t cy = 22 + faceGazeY;
+  int16_t dx = x - cx;
+  int16_t dy = y - cy;
+
+  // Non-blocking blink override (except SLEEP which already renders closed lids)
+  if (currentFaceExpr != FACE_SLEEP && blinkStage > 0) {
+    int16_t blinkH = (blinkStage == 1) ? 5 : 1;
+    int16_t adx = (dx < 0) ? -dx : dx;
+    int16_t ady = (dy < 0) ? -dy : dy;
+    return (adx <= 16 && ady <= blinkH);
+  }
+
+  switch (currentFaceExpr) {
+    case FACE_HAPPY: {
+      int16_t bounce = (animStep & 1) ? -1 : 0;
+      int16_t hdy = dy - bounce;
+      if (!isInsideRoundedBox(dx, hdy, 17, 13, 8)) {
+        return false;
+      }
+      // Carve upward smiling crescent from the bottom
+      int16_t cutY = hdy - 11;
+      if (cutY * cutY + dx * dx <= 16 * 16) {
+        return false;
+      }
+      return (hdy <= 4);
+    }
+
+    case FACE_CURIOUS: {
+      int16_t hw = isLeft ? 18 : 16;
+      int16_t hh = isLeft ? 16 : 13;
+      int16_t cdy = isLeft ? (dy + 1) : (dy - 1);
+      if (!isInsideRoundedBox(dx, cdy, hw, hh, 7)) {
+        return false;
+      }
+      // Subtle attentive inner highlight dot
+      int16_t pdx = dx - (faceGazeX / 2);
+      int16_t pdy = cdy + 3;
+      return (pdx * pdx + pdy * pdy) > 9;
+    }
+
+    case FACE_LISTENING: {
+      int16_t pulse = (animStep & 1) ? 1 : 0;
+      if (!isInsideRoundedBox(dx, dy, 17, 14 + pulse, 7)) {
+        return false;
+      }
+      int16_t ringR = 4 + pulse;
+      return (dx * dx + dy * dy) > (ringR * ringR);
+    }
+
+    case FACE_THINKING: {
+      if (!isInsideRoundedBox(dx, dy, 17, 10, 5)) {
+        return false;
+      }
+      // Side glance pupil dark dot
+      int16_t pdx = dx - faceGazeX;
+      return (pdx * pdx + dy * dy) > 12;
+    }
+
+    case FACE_ALERT: {
+      int16_t pulse = (animStep & 1) ? 1 : 0;
+      if (!isInsideRoundedBox(dx, dy, 18, 16 + pulse, 5)) {
+        return false;
+      }
+      // Angled inner brow cut for focused alert look
+      int16_t innerDx = isLeft ? dx : -dx;
+      if (dy < -8 && innerDx > 3 && dy < (innerDx - 14)) {
+        return false;
+      }
+      return (dx * dx + dy * dy) > 16;
+    }
+
+    case FACE_CONFUSED: {
+      int16_t hw = 16;
+      int16_t hh = isLeft ? 8 : 15;
+      int16_t cdy = isLeft ? (dy - 2) : (dy + 2);
+      if (!isInsideRoundedBox(dx, cdy, hw, hh, 5)) {
+        return false;
+      }
+      if (isLeft && cdy < (dx / 4 - 4)) {
+        return false;
+      }
+      if (!isLeft && (dx * dx + cdy * cdy) <= 9) {
+        return false;
+      }
+      return true;
+    }
+
+    case FACE_SLEEP: {
+      // Gently curved resting closed eye arcs
+      int16_t adx = (dx < 0) ? -dx : dx;
+      if (adx <= 15) {
+        int16_t curveY = 3 - (adx * adx) / 64;
+        if (dy >= curveY - 1 && dy <= curveY + 2) {
+          return true;
+        }
+      }
+      // Tiny animated 'Z' in upper-right corner during sleep
+      if (!isLeft) {
+        int16_t zx = x - ((animStep & 1) ? 115 : 113);
+        int16_t zy = y - ((animStep & 1) ? 5 : 8);
+        if (zx >= 0 && zx <= 6 && zy >= 0 && zy <= 6) {
+          if (zy == 0 || zy == 6 || (zx + zy == 6)) {
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+
+    case FACE_NORMAL:
+    default:
+      return isInsideRoundedBox(dx, dy, 17, 14, 7);
+  }
+}
+
+void drawOledFacePages() {
+  if (!oledInitialized) {
+    return;
+  }
+  for (uint8_t page = 0; page < OLED_FACE_PAGES; page++) {
+    if (!oledSetPageCursor(page, 0)) {
+      return;
+    }
+    uint8_t baseY = (uint8_t)(page * 8);
+    for (uint8_t col = 0; col < OLED_WIDTH; col += 16) {
+      Wire.beginTransmission(oledI2cAddr);
+      Wire.write((uint8_t)0x40);
+      for (uint8_t i = 0; i < 16; i++) {
+        uint8_t x = (uint8_t)(col + i);
+        uint8_t slice = 0x00;
+        bool inLeftZone = (x >= 16 && x <= 60);
+        bool inRightZone = (x >= 68 && x <= 122);
+        if (inLeftZone || inRightZone) {
+          for (uint8_t bit = 0; bit < 8; bit++) {
+            uint8_t y = (uint8_t)(baseY + bit);
+            if (y < 46) {
+              bool px = inLeftZone ? renderSingleEyePixel((int16_t)x, (int16_t)y, true)
+                                   : renderSingleEyePixel((int16_t)x, (int16_t)y, false);
+              if (px) {
+                slice |= (uint8_t)(1U << bit);
+              }
+            }
+          }
+        }
+        Wire.write(slice);
+      }
+      if (Wire.endTransmission() != 0) {
+        return;
+      }
+    }
+  }
+  faceDirty = false;
+}
+
+void drawCompactStatusLine(uint8_t page, const char *text) {
+  drawOledPageRow(page, PSTR(""), text, false);
+}
+
+void formatCompactStatusStrip() {
+  if (!oledInitialized) {
+    return;
+  }
+  char line1[22];
+  char line2[22];
+
+  if (strcmp_P(oledConn, PSTR("OFFLINE")) == 0 || strcmp_P(oledConn, PSTR("DISCONNECTED")) == 0) {
+    snprintf_P(line1, sizeof(line1), PSTR("ARDUINO OFFLINE"));
+    snprintf_P(line2, sizeof(line2), PSTR("MODE:%-8.8s"), oledMode);
+  } else {
+    // Strip space from e.g. "32.0 cm" -> "32.0cm" so status fits 21 chars cleanly
+    char compactDist[10];
+    size_t dIdx = 0;
+    for (size_t i = 0; oledDist[i] != '\0' && dIdx < sizeof(compactDist) - 1; i++) {
+      if (oledDist[i] != ' ') {
+        compactDist[dIdx++] = oledDist[i];
+      }
+    }
+    compactDist[dIdx] = '\0';
+    snprintf_P(line1, sizeof(line1), PSTR("COM:OK  DIST:%s"), compactDist);
+
+    if (strncmp_P(oledWarn, PSTR("SENSOR"), 6) == 0 || strcmp_P(oledMode, PSTR("SENSOR_ERR")) == 0) {
+      snprintf_P(line2, sizeof(line2), PSTR("DIST:-- SENSOR ERR"));
+    } else if (strncmp_P(oledWarn, PSTR("OBSTACLE"), 8) == 0 ||
+               strncmp_P(oledWarn, PSTR("CRITICAL"), 8) == 0 ||
+               strncmp_P(oledWarn, PSTR("VERY"), 4) == 0) {
+      snprintf_P(line2, sizeof(line2), PSTR("WARN: OBSTACLE"));
+    } else if (safeIdleState || strcmp_P(oledServo, PSTR("STOPPED")) == 0) {
+      snprintf_P(line2, sizeof(line2), PSTR("MODE:%-8.8s STOP"), oledMode);
+    } else if (strcmp_P(oledWarn, PSTR("CLEAR")) != 0) {
+      snprintf_P(line2, sizeof(line2), PSTR("M:%-7.7s %s"), oledMode, oledWarn);
+    } else {
+      snprintf_P(line2, sizeof(line2), PSTR("MODE:%-14.14s"), oledMode);
+    }
+  }
+
+  drawCompactStatusLine(6, line1);
+  drawCompactStatusLine(7, line2);
+  statusDirty = false;
+}
+
 void drawOledStaticHeader() {
-  drawOledPageRow(0, PSTR("EMMA AI"), PSTR(""), true);
-  oledFillPage(1, 0x04);
+  drawOledFacePages();
+  formatCompactStatusStrip();
 }
 
 void enterSafeIdle() {
   detachAllServos();
   digitalWrite(LED_BUILTIN, LOW);
   safeIdleState = true;
+  strncpy_P(oledServo, PSTR("STOPPED"), sizeof(oledServo) - 1);
+  oledServo[sizeof(oledServo) - 1] = '\0';
+  strncpy_P(oledMode, PSTR("SAFE_STOP"), sizeof(oledMode) - 1);
+  oledMode[sizeof(oledMode) - 1] = '\0';
   if (oledInitialized) {
-    drawOledPageRow(5, PSTR("SERVO: "), PSTR("STOPPED"), true);
-    drawOledPageRow(6, PSTR("MODE: "), PSTR("SAFE_STOP"), true);
+    formatCompactStatusStrip();
   }
 }
 
@@ -740,12 +992,21 @@ void handleDisplayInit(char *args) {
   }
 
   oledInitialized = true;
+  currentFaceExpr = FACE_NORMAL;
+  faceGazeX = 0;
+  faceGazeY = 0;
+  targetGazeX = 0;
+  blinkStage = 0;
+  animStep = 0;
+  nextBlinkMs = millis() + 3000UL;
+  nextAnimMs = millis() + 900UL;
+  strncpy_P(oledConn, PSTR("ONLINE"), sizeof(oledConn) - 1);
+  strncpy_P(oledDist, PSTR("--"), sizeof(oledDist) - 1);
+  strncpy_P(oledWarn, PSTR("CLEAR"), sizeof(oledWarn) - 1);
+  strncpy_P(oledServo, PSTR("IDLE"), sizeof(oledServo) - 1);
+  strncpy_P(oledMode, PSTR("READY"), sizeof(oledMode) - 1);
+
   drawOledStaticHeader();
-  drawOledPageRow(2, PSTR("CONN: "), PSTR("ONLINE"), true);
-  drawOledPageRow(3, PSTR("DIST: "), PSTR("--"), true);
-  drawOledPageRow(4, PSTR("WARN: "), PSTR("CLEAR"), true);
-  drawOledPageRow(5, PSTR("SERVO: "), PSTR("IDLE"), true);
-  drawOledPageRow(6, PSTR("MODE: "), PSTR("READY"), true);
 
   Serial.print(F("OK:DISPLAY_INIT:0X"));
   Serial.println(i2cAddr, HEX);
@@ -779,22 +1040,178 @@ void handleDisplayField(char *args) {
   }
 
   if (strcmp_P(keyTok, PSTR("CONN")) == 0) {
-    drawOledPageRow(2, PSTR("CONN: "), valText, false);
+    strncpy(oledConn, valText, sizeof(oledConn) - 1);
+    oledConn[sizeof(oledConn) - 1] = '\0';
   } else if (strcmp_P(keyTok, PSTR("DIST")) == 0) {
-    drawOledPageRow(3, PSTR("DIST: "), valText, false);
+    strncpy(oledDist, valText, sizeof(oledDist) - 1);
+    oledDist[sizeof(oledDist) - 1] = '\0';
   } else if (strcmp_P(keyTok, PSTR("WARN")) == 0) {
-    drawOledPageRow(4, PSTR("WARN: "), valText, false);
+    strncpy(oledWarn, valText, sizeof(oledWarn) - 1);
+    oledWarn[sizeof(oledWarn) - 1] = '\0';
   } else if (strcmp_P(keyTok, PSTR("SERVO")) == 0) {
-    drawOledPageRow(5, PSTR("SERVO: "), valText, false);
+    strncpy(oledServo, valText, sizeof(oledServo) - 1);
+    oledServo[sizeof(oledServo) - 1] = '\0';
   } else if (strcmp_P(keyTok, PSTR("MODE")) == 0) {
-    drawOledPageRow(6, PSTR("MODE: "), valText, false);
+    strncpy(oledMode, valText, sizeof(oledMode) - 1);
+    oledMode[sizeof(oledMode) - 1] = '\0';
   } else {
     Serial.println(F("ERR:UNKNOWN_DISPLAY_FIELD"));
     return;
   }
 
+  formatCompactStatusStrip();
   Serial.print(F("OK:DISPLAY_FIELD:"));
   Serial.println(keyTok);
+}
+
+void handleDisplayFace(char *args) {
+  if (!oledInitialized) {
+    Serial.println(F("ERR:DISPLAY_NOT_INIT"));
+    return;
+  }
+
+  char *exprTok = strtok(args, " \t");
+  char *gazeTok = strtok(NULL, " \t");
+  char *extraTok = strtok(NULL, " \t");
+  if (!exprTok || extraTok != NULL) {
+    Serial.println(F("ERR:INVALID_DISPLAY_FACE_ARGS"));
+    return;
+  }
+  toUppercaseInPlace(exprTok);
+
+  FaceExpr nextExpr = currentFaceExpr;
+  if (strcmp_P(exprTok, PSTR("NORMAL")) == 0) {
+    nextExpr = FACE_NORMAL;
+  } else if (strcmp_P(exprTok, PSTR("HAPPY")) == 0) {
+    nextExpr = FACE_HAPPY;
+  } else if (strcmp_P(exprTok, PSTR("CURIOUS")) == 0) {
+    nextExpr = FACE_CURIOUS;
+  } else if (strcmp_P(exprTok, PSTR("LISTENING")) == 0) {
+    nextExpr = FACE_LISTENING;
+  } else if (strcmp_P(exprTok, PSTR("THINKING")) == 0) {
+    nextExpr = FACE_THINKING;
+  } else if (strcmp_P(exprTok, PSTR("ALERT")) == 0) {
+    nextExpr = FACE_ALERT;
+  } else if (strcmp_P(exprTok, PSTR("CONFUSED")) == 0) {
+    nextExpr = FACE_CONFUSED;
+  } else if (strcmp_P(exprTok, PSTR("SLEEP")) == 0) {
+    nextExpr = FACE_SLEEP;
+  } else {
+    Serial.println(F("ERR:UNKNOWN_FACE_EXPR"));
+    return;
+  }
+
+  if (gazeTok != NULL) {
+    toUppercaseInPlace(gazeTok);
+    if (strcmp_P(gazeTok, PSTR("LEFT")) == 0) {
+      faceGazeX = -4;
+      targetGazeX = -4;
+    } else if (strcmp_P(gazeTok, PSTR("RIGHT")) == 0) {
+      faceGazeX = 4;
+      targetGazeX = 4;
+    } else if (strcmp_P(gazeTok, PSTR("CENTER")) == 0) {
+      faceGazeX = 0;
+      targetGazeX = 0;
+    } else {
+      Serial.println(F("ERR:INVALID_FACE_GAZE"));
+      return;
+    }
+  } else if (nextExpr != currentFaceExpr) {
+    faceGazeX = 0;
+    targetGazeX = 0;
+  }
+
+  currentFaceExpr = nextExpr;
+  blinkStage = 0;
+  animStep = 0;
+  faceGazeY = 0;
+  nextAnimMs = millis() + 450UL;
+  drawOledFacePages();
+
+  Serial.print(F("OK:DISPLAY_FACE:"));
+  Serial.println(exprTok);
+}
+
+void handleDisplayBlink() {
+  if (!oledInitialized) {
+    Serial.println(F("ERR:DISPLAY_NOT_INIT"));
+    return;
+  }
+  if (currentFaceExpr != FACE_SLEEP) {
+    blinkStage = 1;
+    blinkStepMs = millis() + 55UL;
+    faceDirty = true;
+    drawOledFacePages();
+  }
+  Serial.println(F("OK:DISPLAY_BLINK"));
+}
+
+void updateFaceAnimation() {
+  if (!oledInitialized) {
+    return;
+  }
+  unsigned long now = millis();
+
+  // 1. Non-blocking blink state machine
+  if (blinkStage > 0) {
+    if ((long)(now - blinkStepMs) >= 0) {
+      if (blinkStage == 1) {
+        blinkStage = 2;
+        blinkStepMs = now + 70UL;
+      } else if (blinkStage == 2) {
+        blinkStage = 3; // pseudo-half reopen stage handled below
+        blinkStepMs = now + 50UL;
+      } else {
+        blinkStage = 0;
+        nextBlinkMs = now + 3000UL + (unsigned long)((now * 7UL) % 2500UL);
+      }
+      faceDirty = true;
+    }
+  } else if ((currentFaceExpr == FACE_NORMAL || currentFaceExpr == FACE_CURIOUS ||
+              currentFaceExpr == FACE_LISTENING || currentFaceExpr == FACE_CONFUSED) &&
+             (long)(now - nextBlinkMs) >= 0) {
+    blinkStage = 1;
+    blinkStepMs = now + 50UL;
+    faceDirty = true;
+  }
+
+  // 2. Non-blocking expression / gaze micro-animation
+  if ((long)(now - nextAnimMs) >= 0) {
+    animStep++;
+    if (currentFaceExpr == FACE_NORMAL) {
+      uint8_t slot = animStep % 4;
+      int8_t nextGx = (slot == 1) ? -3 : ((slot == 3) ? 3 : 0);
+      if (nextGx != faceGazeX) {
+        faceGazeX = nextGx;
+        faceDirty = true;
+      }
+      nextAnimMs = now + 1600UL;
+    } else if (currentFaceExpr == FACE_THINKING) {
+      faceGazeX = (animStep & 1) ? -4 : 4;
+      faceDirty = true;
+      nextAnimMs = now + 550UL;
+    } else if (currentFaceExpr == FACE_LISTENING || currentFaceExpr == FACE_HAPPY ||
+               currentFaceExpr == FACE_ALERT) {
+      faceDirty = true;
+      nextAnimMs = now + 450UL;
+    } else if (currentFaceExpr == FACE_SLEEP) {
+      faceDirty = true;
+      nextAnimMs = now + 950UL;
+    } else {
+      nextAnimMs = now + 1100UL;
+    }
+  }
+
+  if (faceDirty && Serial.available() == 0) {
+    // Map stage 3 temporarily to stage 1 look on draw, without recursive state corruption
+    uint8_t saved = blinkStage;
+    if (blinkStage == 3) {
+      blinkStage = 1;
+    }
+    drawOledFacePages();
+    blinkStage = saved;
+    faceDirty = false;
+  }
 }
 
 void handleDisplayClear() {
@@ -802,7 +1219,7 @@ void handleDisplayClear() {
     Serial.println(F("ERR:DISPLAY_NOT_INIT"));
     return;
   }
-  for (uint8_t page = 2; page < OLED_PAGES; page++) {
+  for (uint8_t page = 0; page < OLED_PAGES; page++) {
     oledFillPage(page, 0x00);
   }
   Serial.println(F("OK:DISPLAY_CLEAR"));
@@ -870,6 +1287,10 @@ void processCommand(char *rawCmd) {
     handleDisplayInit(args);
   } else if (strcmp_P(verb, PSTR("DISPLAY_FIELD")) == 0 && firstSpace) {
     handleDisplayField(args);
+  } else if (strcmp_P(verb, PSTR("DISPLAY_FACE")) == 0 && firstSpace) {
+    handleDisplayFace(args);
+  } else if (strcmp_P(verb, PSTR("DISPLAY_BLINK")) == 0 && !firstSpace) {
+    handleDisplayBlink();
   } else if (strcmp_P(verb, PSTR("DISPLAY_CLEAR")) == 0 && !firstSpace) {
     handleDisplayClear();
   } else {
@@ -910,4 +1331,6 @@ void loop() {
       }
     }
   }
+
+  updateFaceAnimation();
 }

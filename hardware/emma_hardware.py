@@ -31,9 +31,14 @@ SUPPORTED_COMMANDS = frozenset(
         "SENSOR_STATUS",
         "I2C_SCAN",
         "DISPLAY_CLEAR",
+        "DISPLAY_BLINK",
     }
 )
 DISPLAY_FIELD_KEYS = frozenset({"CONN", "DIST", "WARN", "SERVO", "MODE"})
+VALID_FACE_EXPRESSIONS = frozenset(
+    {"NORMAL", "HAPPY", "CURIOUS", "LISTENING", "THINKING", "ALERT", "CONFUSED", "SLEEP"}
+)
+VALID_FACE_GAZES = frozenset({"CENTER", "LEFT", "RIGHT"})
 _SERVO_ID_PATTERN = re.compile(r"^[A-Z0-9_]{1,15}$")
 _DISPLAY_ADDR_PATTERN = re.compile(r"^0X(3C|3D)$")
 READY_PREFIX = "READY:"
@@ -174,6 +179,23 @@ def validate_command(command: str) -> str:
             )
         return f"DISPLAY_FIELD {field_key} {value_text}"
 
+    if verb == "DISPLAY_FACE" and len(parts) in (2, 3):
+        expr = parts[1]
+        if expr not in VALID_FACE_EXPRESSIONS:
+            exprs_str = ", ".join(sorted(VALID_FACE_EXPRESSIONS))
+            raise ArduinoCommandError(
+                f"Unsupported face expression '{expr}'. Allowed expressions: {exprs_str}."
+            )
+        if len(parts) == 3:
+            gaze = parts[2]
+            if gaze not in VALID_FACE_GAZES:
+                gazes_str = ", ".join(sorted(VALID_FACE_GAZES))
+                raise ArduinoCommandError(
+                    f"Unsupported face gaze '{gaze}'. Allowed gazes: {gazes_str}."
+                )
+            return f"DISPLAY_FACE {expr} {gaze}"
+        return f"DISPLAY_FACE {expr}"
+
     supported_list = ", ".join(
         sorted(
             SUPPORTED_COMMANDS
@@ -184,6 +206,7 @@ def validate_command(command: str) -> str:
                 "ULTRASONIC_INIT",
                 "DISPLAY_INIT",
                 "DISPLAY_FIELD",
+                "DISPLAY_FACE",
             }
         )
     )
@@ -448,6 +471,16 @@ class EmmaHardware:
     def update_display_field(self, key: str, value: str) -> str:
         """Send a single validated display field update to the OLED."""
         return self.send_command(f"DISPLAY_FIELD {key} {value}")
+
+    def set_display_face(self, expression: str, gaze: Optional[str] = None) -> str:
+        """Send a compact OLED animated eye expression command to Arduino."""
+        if gaze is not None:
+            return self.send_command(f"DISPLAY_FACE {expression} {gaze}")
+        return self.send_command(f"DISPLAY_FACE {expression}")
+
+    def trigger_display_blink(self) -> str:
+        """Trigger a non-blocking eye blink animation on the Arduino OLED."""
+        return self.send_command("DISPLAY_BLINK")
 
     def scan_i2c_addresses(self) -> List[str]:
         """Scan the Arduino I2C bus (A4/A5) and return detected hex addresses."""

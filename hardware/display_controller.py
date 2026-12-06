@@ -23,6 +23,8 @@ from hardware.emma_hardware import (
     ArduinoHardwareError,
     DISPLAY_FIELD_KEYS,
     EmmaHardware,
+    VALID_FACE_EXPRESSIONS,
+    VALID_FACE_GAZES,
 )
 
 DISPLAY_TITLE = "EMMA AI"
@@ -85,6 +87,9 @@ class DisplayController:
         }
         self._updates_sent: int = 0
         self._last_ack: str = ""
+        self._face_expression: str = "NORMAL"
+        self._face_gaze: str = "CENTER"
+        self._blink_count: int = 0
 
     def scan_i2c_addresses(self) -> list[str]:
         """Scan the Arduino I2C bus to check connected module addresses."""
@@ -127,6 +132,8 @@ class DisplayController:
             "SERVO": "IDLE",
             "MODE": "READY",
         }
+        self._face_expression = "NORMAL"
+        self._face_gaze = "CENTER"
         self._last_ack = ack
         return self.get_display_status()
 
@@ -233,6 +240,70 @@ class DisplayController:
                 f"Unexpected DISPLAY_CLEAR acknowledgement: '{ack}'."
             )
         self._fields = {k: "--" for k in self._fields}
+        self._face_expression = "NORMAL"
+        self._face_gaze = "CENTER"
+        self._last_ack = ack
+        return ack
+
+    def set_face_expression(
+        self,
+        expression: str,
+        gaze: Optional[str] = None,
+        force: bool = False,
+    ) -> bool:
+        """Update the animated OLED eye expression differentially (only on change)."""
+        if not self._initialized:
+            raise DisplayNotInitializedError(
+                "OLED display is not initialized. Call initialize_display() first."
+            )
+
+        norm_expr = str(expression).strip().upper()
+        if norm_expr not in VALID_FACE_EXPRESSIONS:
+            raise DisplayControllerError(
+                f"Unsupported face expression '{expression}'. Allowed: {sorted(VALID_FACE_EXPRESSIONS)}."
+            )
+
+        norm_gaze = str(gaze).strip().upper() if gaze is not None else "CENTER"
+        if norm_gaze not in VALID_FACE_GAZES:
+            raise DisplayControllerError(
+                f"Unsupported face gaze '{gaze}'. Allowed: {sorted(VALID_FACE_GAZES)}."
+            )
+
+        if (
+            not force
+            and self._face_expression == norm_expr
+            and self._face_gaze == norm_gaze
+        ):
+            return False
+
+        ack = self.hardware.set_display_face(
+            norm_expr,
+            gaze=norm_gaze if gaze is not None else None,
+        )
+        expected = f"OK:DISPLAY_FACE:{norm_expr}"
+        if ack != expected:
+            raise ArduinoCommandError(
+                f"Unexpected DISPLAY_FACE acknowledgement: expected '{expected}', got '{ack}'."
+            )
+
+        self._face_expression = norm_expr
+        self._face_gaze = norm_gaze
+        self._updates_sent += 1
+        self._last_ack = ack
+        return True
+
+    def trigger_blink(self) -> str:
+        """Trigger a non-blocking blink cycle on the OLED eyes."""
+        if not self._initialized:
+            raise DisplayNotInitializedError(
+                "OLED display is not initialized. Call initialize_display() first."
+            )
+        ack = self.hardware.trigger_display_blink()
+        if ack != "OK:DISPLAY_BLINK":
+            raise ArduinoCommandError(
+                f"Unexpected DISPLAY_BLINK acknowledgement: '{ack}'."
+            )
+        self._blink_count += 1
         self._last_ack = ack
         return ack
 
@@ -243,6 +314,9 @@ class DisplayController:
             "title": DISPLAY_TITLE,
             "i2c_address": self.i2c_address,
             "fields": dict(self._fields),
+            "face_expression": self._face_expression,
+            "face_gaze": self._face_gaze,
+            "blink_count": self._blink_count,
             "updates_sent": self._updates_sent,
             "last_ack": self._last_ack,
         }
@@ -287,3 +361,20 @@ def clear_display(controller: DisplayController) -> str:
 def get_display_status(controller: DisplayController) -> Dict[str, Any]:
     """Return cached OLED display state."""
     return controller.get_display_status()
+
+
+def set_face_expression(
+    controller: DisplayController,
+    expression: str,
+    gaze: Optional[str] = None,
+    force: bool = False,
+) -> bool:
+    """Update the OLED animated eye expression via DisplayController."""
+    return controller.set_face_expression(
+        expression=expression, gaze=gaze, force=force
+    )
+
+
+def trigger_blink(controller: DisplayController) -> str:
+    """Trigger a non-blocking OLED eye blink via DisplayController."""
+    return controller.trigger_blink()

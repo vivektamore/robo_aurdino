@@ -32,6 +32,7 @@ from gestures.emma_gestures import (
     validate_voice_intent,
 )
 from hardware.display_controller import DisplayController, DisplayControllerError
+from hardware.oled_face_engine import OledFaceEngine, resolve_distance_display_state
 from hardware.emma_hardware import (
     ArduinoConnectionError,
     ArduinoHardwareError,
@@ -75,6 +76,7 @@ class EmmaCommandDispatcher:
         sensor_controller: Optional[SensorController] = None,
         display_controller: Optional[DisplayController] = None,
         emotion: Optional[EmmaEmotion] = None,
+        face_engine: Optional[OledFaceEngine] = None,
     ) -> None:
         self.hardware = hardware
         self.servo_controller = servo_controller
@@ -82,26 +84,40 @@ class EmmaCommandDispatcher:
         self.sensor_controller = sensor_controller
         self.display_controller = display_controller
         self.emotion = emotion if emotion is not None else EmmaEmotion()
+        self.face_engine = (
+            face_engine
+            if face_engine is not None
+            else OledFaceEngine(display_controller=display_controller)
+        )
         self._obstacle_blocked: bool = False
         self._obstacle_block_reason: str = ""
 
     def _is_connected(self) -> bool:
         return bool(self.hardware is not None and self.hardware.is_connected)
 
-    def _safe_update_display(self, **kwargs: Any) -> None:
+    def _safe_update_display(
+        self,
+        warning_field: Optional[str] = None,
+        **kwargs: Any,
+    ) -> None:
         """Update OLED differentially when initialized; ignore display faults safely."""
         if self.display_controller is None:
             return
         if not self.display_controller.get_display_status().get("initialized"):
             return
         try:
-            self.display_controller.update_status(**kwargs)
+            if kwargs:
+                self.display_controller.update_status(**kwargs)
+            if warning_field is not None:
+                self.display_controller.update_field("WARN", warning_field)
+            self.face_engine.sync()
         except (DisplayControllerError, ArduinoHardwareError):
             pass
 
     def emergency_stop(self) -> str:
         """Immediately halt all servos if hardware is connected."""
         self.emotion.set_emotion("alert", "Emergency STOP triggered")
+        self.face_engine.set_voice_state("STOP", emotion="alert", sync_now=False)
         if self.movement_controller is not None and self._is_connected():
             try:
                 self.movement_controller.stop_all_movements()
@@ -155,25 +171,31 @@ class EmmaCommandDispatcher:
                 msg = f"Moved right hand to {state['current_angle']} degrees."
             elif intent_name == "LOOK_LEFT":
                 state = self.movement_controller.look_left()
+                self.face_engine.set_gaze("LEFT", sync_now=False)
                 msg = f"Turned head left to {state['current_angle']} degrees."
             elif intent_name == "LOOK_RIGHT":
                 state = self.movement_controller.look_right()
+                self.face_engine.set_gaze("RIGHT", sync_now=False)
                 msg = f"Turned head right to {state['current_angle']} degrees."
             elif intent_name == "LOOK_STRAIGHT":
                 state = self.movement_controller.look_straight()
+                self.face_engine.set_gaze("CENTER", sync_now=False)
                 msg = f"Looking straight ahead at {state['current_angle']} degrees."
             elif intent_name == "RETURN_TO_NEUTRAL":
                 results = self.movement_controller.return_to_neutral()
+                self.face_engine.set_gaze("CENTER", sync_now=False)
                 count = len(results)
                 msg = f"Returned {count} joint(s) to neutral position."
             elif intent_name == "WAVE_HELLO":
                 state = self.movement_controller.wave_hello()
                 servo_name = state.get("servo", {}).get("servo_id", "hand")
                 self.emotion.set_emotion("happy", "Friendly hello wave")
+                self.face_engine.set_voice_state("HELLO", emotion="happy", sync_now=False)
                 msg = f"Hello! Nice to see you. Waved {servo_name.lower().replace('_', ' ')}."
             elif intent_name == "WAVE_BOTH_HANDS":
                 self.movement_controller.wave_both_hands()
                 self.emotion.set_emotion("happy", "Waved both hands")
+                self.face_engine.set_voice_state("HELLO", emotion="happy", sync_now=False)
                 msg = "Hello! I'm waving with both hands!"
             else:
                 return f"Command '{intent_name}' is not supported."
@@ -214,17 +236,30 @@ class EmmaCommandDispatcher:
         try:
             dist_cm = self.sensor_controller.read_distance()
             zone = classify_distance(dist_cm)
+            warning_cm = getattr(self.sensor_controller.settings, "ultrasonic_obstacle_cm", 25.0)
+            dist_display = resolve_distance_display_state(
+                dist_cm, valid_reading=True, warning_cm=warning_cm
+            )
             obstacle = self.sensor_controller.is_obstacle_detected(distance_cm=dist_cm) or bool(
                 zone["obstacle_detected"]
             )
             self._obstacle_blocked = bool(zone["movement_blocked"])
             self._obstacle_block_reason = zone["message"] if self._obstacle_blocked else ""
-            self.emotion.update_from_sensor(obstacle_detected=obstacle, valid_reading=True)
+            self.emotion.update_from_sensor(
+                obstacle_detected=bool(dist_display["obstacle_warning"]),
+                valid_reading=True,
+            )
+            self.face_engine.update_safety_state(
+                obstacle_alert=bool(dist_display["obstacle_warning"]),
+                sensor_error=False,
+                sync_now=False,
+            )
+            self.face_engine.set_emotion(self.emotion.current_emotion, sync_now=False)
             self._safe_update_display(
                 connection_status="ONLINE",
                 distance_cm=dist_cm,
-                obstacle_warning=obstacle,
-                operating_mode="OBSTACLE" if obstacle else "SCAN_DIST",
+                operating_mode=dist_display["mode_field"] or ("OBSTACLE" if obstacle else "SCAN_DIST"),
+                warning_field=dist_display["warn_field"],
             )
             if self._obstacle_blocked:
                 return f"Warning: {zone['message']}"
@@ -237,8 +272,14 @@ class EmmaCommandDispatcher:
             self._obstacle_blocked = True
             self._obstacle_block_reason = "ultrasonic sensor timeout or error"
             self.emotion.update_from_sensor(obstacle_detected=True, valid_reading=False)
+            self.face_engine.update_safety_state(
+                obstacle_alert=True,
+                sensor_error=True,
+                sync_now=False,
+            )
             self._safe_update_display(
                 operating_mode="SENSOR_ERR",
+                warning_field="SENSOR_ERR",
             )
             return (
                 f"Ultrasonic reading is invalid or timed out ({exc}). "
@@ -294,6 +335,7 @@ class EmmaCommandDispatcher:
             return f"{greeting_prefix}Movement blocked for safety ({self._obstacle_block_reason})."
 
         self.emotion.set_emotion("happy", "User waved at camera")
+        self.face_engine.set_voice_state("HELLO", emotion="happy", sync_now=False)
 
         if not self._is_connected() or self.movement_controller is None:
             self._safe_update_display(connection_status="OFFLINE", operating_mode="WAVE_NOHW")
@@ -308,9 +350,76 @@ class EmmaCommandDispatcher:
             )
             return f"{greeting_prefix}Nice to see your wave!"
         except ServoEmergencyStopError:
+            self.face_engine.set_voice_state("STOP", emotion="alert", sync_now=False)
+            self._safe_update_display(operating_mode="SAFE_STOP")
             return f"{greeting_prefix}Movement stopped by emergency stop."
         except (MovementConflictError, ServoTimeoutError, ServoControllerError, ArduinoHardwareError) as exc:
             return f"{greeting_prefix}I saw your wave, but could not move my hand: {exc}"
+
+    def greet_recognized_faces(
+        self,
+        recognized_names: Sequence[str],
+        unknown_count: int = 0,
+        allow_head_greeting: bool = False,
+    ) -> Optional[str]:
+        """Update emotion/OLED on face detection and greet registered users with cooldown."""
+        cleaned_names = [
+            str(n).strip()
+            for n in recognized_names
+            if str(n).strip() and str(n).strip().lower() != "unknown"
+        ]
+        self.emotion.update_from_vision(
+            recognized_names=cleaned_names,
+            unknown_count=unknown_count,
+        )
+        self.face_engine.set_emotion(self.emotion.current_emotion, sync_now=False)
+
+        if not cleaned_names:
+            self._safe_update_display(
+                operating_mode="CURIOUS" if unknown_count > 0 else "READY"
+            )
+            return None
+
+        due_names = [n for n in cleaned_names if self.face_engine.should_greet_person(n)]
+        if not due_names:
+            return None
+
+        self.face_engine.set_voice_state("HELLO", emotion="happy", sync_now=False)
+        if (
+            allow_head_greeting
+            and self._is_connected()
+            and self.movement_controller is not None
+            and not self._obstacle_blocked
+            and not (
+                self.servo_controller is not None
+                and self.servo_controller.emergency_stopped
+            )
+        ):
+            try:
+                st = self.movement_controller.get_movement_status()
+                servos = st.get("servos", {})
+                if "HEAD" in servos:
+                    head_info = servos["HEAD"]
+                    neutral = int(head_info.get("neutral_angle", 90))
+                    max_a = int(head_info.get("max_angle", 110))
+                    nod_target = min(max_a, neutral + 10)
+                    if nod_target != neutral:
+                        self.movement_controller.look_left(angle=nod_target)
+                    self.movement_controller.look_straight()
+            except (
+                MovementConflictError,
+                ServoEmergencyStopError,
+                ServoTimeoutError,
+                ServoControllerError,
+                ArduinoHardwareError,
+            ):
+                pass
+
+        self._safe_update_display(
+            connection_status="ONLINE" if self._is_connected() else "OFFLINE",
+            operating_mode="GREET",
+        )
+        return f"Welcome back, {', '.join(due_names)}!"
 
     def handle_user_input(self, user_text: str) -> Optional[str]:
         """Return a handled hardware/status response, or None for normal AI chat."""
@@ -495,6 +604,14 @@ def run_system_check(
     return 0
 
 
+def _is_greeting_phrase(text: str) -> bool:
+    lowered = " ".join(text.strip().lower().split())
+    return any(
+        lowered == kw or lowered.startswith(f"{kw} ")
+        for kw in ("hello", "hi", "hey", "namaste", "good morning", "good evening")
+    )
+
+
 def run_conversation_loop(
     brain: EmmaBrain,
     voice: EmmaVoice,
@@ -503,7 +620,20 @@ def run_conversation_loop(
 ) -> int:
     """Run the interactive listen -> intent/brain -> speak loop until 'stop Emma'."""
     active_dispatcher = dispatcher if dispatcher is not None else EmmaCommandDispatcher()
+    if hasattr(voice, "_on_state_change") and getattr(voice, "_on_state_change", None) is None:
+        setattr(
+            voice,
+            "_on_state_change",
+            lambda st: active_dispatcher.face_engine.set_voice_state(st, sync_now=True),
+        )
+
+    active_dispatcher.face_engine.set_voice_state(
+        "SPEAKING", emotion=active_dispatcher.emotion.current_emotion
+    )
     voice.speak("Hello! I am EMMA. Say or type 'stop Emma' whenever you want to exit.")
+    active_dispatcher.face_engine.set_voice_state(
+        "WAITING", emotion=active_dispatcher.emotion.current_emotion
+    )
 
     while True:
         if not (
@@ -519,10 +649,12 @@ def run_conversation_loop(
             user_text = voice.listen_text()
 
         if user_text is None:
+            active_dispatcher.face_engine.tick(allow_blink=True)
             continue
 
         if is_exit_command(user_text):
             active_dispatcher.emergency_stop()
+            active_dispatcher.face_engine.set_sleep(True)
             save_summary = getattr(brain, "save_session_summary", None)
             if callable(save_summary):
                 save_summary()
@@ -532,21 +664,40 @@ def run_conversation_loop(
         # Check allowlisted voice intents (with STOP highest priority) BEFORE OpenAI.
         handled_reply = active_dispatcher.handle_user_input(user_text)
         if handled_reply is not None:
+            active_dispatcher.face_engine.set_voice_state(
+                "SPEAKING", emotion=active_dispatcher.emotion.current_emotion
+            )
             voice.speak(handled_reply)
+            active_dispatcher.face_engine.set_voice_state(
+                "WAITING", emotion=active_dispatcher.emotion.current_emotion
+            )
             continue
 
         active_dispatcher.emotion.update_from_text(user_text)
+        if _is_greeting_phrase(user_text):
+            active_dispatcher.emotion.set_emotion("happy", "Friendly spoken greeting")
+        active_dispatcher.face_engine.set_voice_state(
+            "THINKING", emotion=active_dispatcher.emotion.current_emotion
+        )
         active_dispatcher._safe_update_display(operating_mode="THINKING")
 
         try:
             reply = brain.ask(user_text)
         except EmmaBrainError as exc:
             print(f"[AI Error] {exc}")
+            active_dispatcher.face_engine.set_voice_state("CONFUSED")
             voice.speak("I had trouble reaching my AI service. Please check the error message.")
             continue
 
+        speak_state = "HELLO" if _is_greeting_phrase(user_text) else "SPEAKING"
+        active_dispatcher.face_engine.set_voice_state(
+            speak_state, emotion=active_dispatcher.emotion.current_emotion
+        )
         active_dispatcher._safe_update_display(operating_mode="SPEAKING")
         voice.speak(reply)
+        active_dispatcher.face_engine.set_voice_state(
+            "WAITING", emotion=active_dispatcher.emotion.current_emotion
+        )
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -604,13 +755,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.enable_vision:
         try:
             snap = recognize_single_snapshot(camera_index=settings.camera_index)
-            dispatcher.emotion.update_from_vision(
+            greeting_msg = dispatcher.greet_recognized_faces(
                 recognized_names=snap["recognized_names"],
                 unknown_count=snap["unknown_count"],
+                allow_head_greeting=False,
             )
-            if snap["recognized_names"]:
-                names = ", ".join(snap["recognized_names"])
-                voice.speak(f"Welcome back, {names}!")
+            if greeting_msg:
+                voice.speak(greeting_msg)
             elif snap["unknown_count"] > 0:
                 print("[Vision] Unknown person observed. Staying calm with no automatic movement.")
         except EmmaVisionError as exc:

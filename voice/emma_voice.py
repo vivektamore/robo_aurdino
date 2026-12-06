@@ -56,9 +56,10 @@ class EmmaVoice:
         tts_engine: Optional[Any] = None,
         input_fn: Callable[[str], str] = input,
         print_fn: Callable[[str], None] = print,
+        on_state_change: Optional[Callable[[str], None]] = None,
     ) -> None:
         self.settings = settings if settings is not None else load_settings()
-        self._recognizer = recognizer if recognizer is not None else sr.Recognizer()
+        self._recognizer: Any = recognizer if recognizer is not None else sr.Recognizer()
         self._tts_engine = tts_engine
         self._tts_initialized = tts_engine is not None
         self._tts_failed = False
@@ -66,12 +67,21 @@ class EmmaVoice:
         self._last_spoke_at = 0.0
         self._input_fn = input_fn
         self._print_fn = print_fn
+        self._on_state_change = on_state_change
 
         if recognizer is None:
             self._recognizer.pause_threshold = 0.8
             self._recognizer.phrase_threshold = 0.25
             self._recognizer.non_speaking_duration = 0.4
             self._recognizer.dynamic_energy_threshold = True
+
+    def _notify_state(self, state: str) -> None:
+        """Emit non-blocking voice pipeline state notifications if subscribed."""
+        if callable(self._on_state_change):
+            try:
+                self._on_state_change(state)
+            except Exception:
+                pass
 
     def _ensure_tts_engine(self) -> Optional[Any]:
         """Initialize pyttsx3 lazily so missing audio drivers do not crash startup."""
@@ -146,10 +156,13 @@ class EmmaVoice:
                     self._recognizer.adjust_for_ambient_noise(source, duration=0.4)
                     calibrated = getattr(self._recognizer, "energy_threshold", 300)
                     if isinstance(calibrated, (int, float)):
-                        self._recognizer.energy_threshold = max(150.0, min(900.0, float(calibrated)))
+                        self._recognizer.energy_threshold = int(
+                            max(150.0, min(900.0, float(calibrated)))
+                        )
                     self._mic_calibrated = True
 
                 self._print_fn("EMMA: Listening... (speak now)")
+                self._notify_state("LISTENING")
                 audio = self._recognizer.listen(
                     source,
                     timeout=self.settings.voice_listen_timeout,
@@ -158,6 +171,7 @@ class EmmaVoice:
         except sr.WaitTimeoutError:
             if getattr(self._recognizer, "energy_threshold", 300) > 600:
                 self._mic_calibrated = False
+            self._notify_state("WAITING")
             self._print_fn("[Voice] No speech detected before timeout.")
             return None
         except (OSError, AttributeError) as exc:
@@ -170,9 +184,12 @@ class EmmaVoice:
             ) from exc
 
         try:
-            transcript = self._recognizer.recognize_google(
-                audio,
-                language=self.settings.voice_language,
+            recognize_google = getattr(self._recognizer, "recognize_google")
+            transcript = str(
+                recognize_google(
+                    audio,
+                    language=self.settings.voice_language,
+                )
             )
             cleaned = transcript.strip()
             if cleaned:
@@ -181,6 +198,7 @@ class EmmaVoice:
         except sr.UnknownValueError:
             if getattr(self._recognizer, "energy_threshold", 300) > 600:
                 self._mic_calibrated = False
+            self._notify_state("CONFUSED")
             self._print_fn("[Voice] Sorry, I could not understand what was said.")
             return None
         except sr.RequestError as exc:

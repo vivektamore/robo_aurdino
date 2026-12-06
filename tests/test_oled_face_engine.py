@@ -1,0 +1,306 @@
+"""Tests for EMMA OLED Animated Eyes Engine (`hardware/oled_face_engine.py`).
+
+Covers all 15 required test areas without touching physical hardware unless run
+explicitly against a connected Arduino.
+"""
+
+from __future__ import annotations
+
+import time
+from typing import Any, List
+
+import pytest
+
+import emma_main
+from config.settings import EmmaSettings
+from emotion.emma_emotion import EmmaEmotion
+from hardware.display_controller import (
+    DisplayController,
+    initialize_display,
+    set_face_expression,
+    trigger_blink,
+)
+from hardware.emma_hardware import EmmaHardware
+from hardware.oled_face_engine import (
+    OledFaceEngine,
+    emotion_to_expression,
+    resolve_distance_display_state,
+    voice_state_to_expression,
+)
+from tests.test_display_controller import FakePhase8SerialPort
+from tests.test_phase9_integration import FakeBrainForIntegration, FakeVoiceForIntegration
+from tests.test_voice_movements import FakePhase9SerialPort, _make_3servo_setup
+
+
+class FakeClock:
+    """Deterministic monotonic clock so animations/timers never block tests."""
+
+    def __init__(self, initial: float = 100.0) -> None:
+        self.now = initial
+
+    def __call__(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> float:
+        self.now += seconds
+        return self.now
+
+
+def _make_initialized_oled() -> tuple[DisplayController, FakePhase8SerialPort, EmmaHardware]:
+    port = FakePhase8SerialPort()
+    cfg = EmmaSettings(arduino_port="COM5", oled_i2c_address="0x3C")
+    hw = EmmaHardware(settings=cfg, boot_wait=0.0, serial_factory=lambda **kw: port)
+    hw.connect()
+    display = DisplayController(hardware=hw, settings=cfg)
+    initialize_display(display)
+    return display, port, hw
+
+
+def test_oled_initialization_sets_normal_eyes() -> None:
+    display, port, _ = _make_initialized_oled()
+    status = display.get_display_status()
+    assert status["initialized"] is True
+    assert status["face_expression"] == "NORMAL"
+    assert status["face_gaze"] == "CENTER"
+    assert port.sent_commands == ["DISPLAY_INIT 0X3C"]
+
+
+@pytest.mark.parametrize(
+    "expr",
+    [
+        "NORMAL",
+        "HAPPY",
+        "CURIOUS",
+        "LISTENING",
+        "THINKING",
+        "ALERT",
+        "CONFUSED",
+        "SLEEP",
+    ],
+)
+def test_all_required_eye_expressions_and_differential_sync(expr: str) -> None:
+    display, port, _ = _make_initialized_oled()
+    sent = set_face_expression(display, expr)
+    if expr == "NORMAL":
+        # Already NORMAL right after DISPLAY_INIT unless forced
+        assert sent is False
+        assert set_face_expression(display, expr, force=True) is True
+    else:
+        assert sent is True
+    assert display.get_display_status()["face_expression"] == expr
+    assert f"DISPLAY_FACE {expr}" in port.sent_commands
+
+    # Duplicate expression sends zero extra serial commands
+    count_before = len(port.sent_commands)
+    assert set_face_expression(display, expr) is False
+    assert len(port.sent_commands) == count_before
+
+
+def test_blink_command_and_sleep_skip() -> None:
+    display, port, _ = _make_initialized_oled()
+    clock = FakeClock()
+    engine = OledFaceEngine(display_controller=display, clock_fn=clock)
+
+    assert trigger_blink(display) == "OK:DISPLAY_BLINK"
+    assert display.get_display_status()["blink_count"] == 1
+    assert port.sent_commands[-1] == "DISPLAY_BLINK"
+
+    # SLEEP skips blinking
+    engine.set_sleep(True)
+    assert engine.trigger_blink() is False
+
+
+def test_emotion_to_expression_mapping() -> None:
+    emo = EmmaEmotion()
+    assert emotion_to_expression(emo.current_emotion) == "NORMAL"  # calm
+    assert emotion_to_expression("happy") == "HAPPY"
+    assert emotion_to_expression("curious") == "CURIOUS"
+    assert emotion_to_expression("alert") == "ALERT"
+    assert emotion_to_expression("helpful") == "NORMAL"
+
+
+def test_voice_state_to_expression_mapping_and_stop_decay() -> None:
+    display, port, _ = _make_initialized_oled()
+    clock = FakeClock()
+    engine = OledFaceEngine(
+        display_controller=display,
+        clock_fn=clock,
+        stop_alert_seconds=2.0,
+        confused_seconds=2.5,
+    )
+
+    assert voice_state_to_expression("WAITING") == "NORMAL"
+    assert voice_state_to_expression("LISTENING") == "LISTENING"
+    assert voice_state_to_expression("THINKING") == "THINKING"
+    assert voice_state_to_expression("CONFUSED") == "CONFUSED"
+    assert voice_state_to_expression("HELLO") == "HAPPY"
+    assert voice_state_to_expression("SLEEP") == "SLEEP"
+    assert voice_state_to_expression("SPEAKING", emotion="happy") == "HAPPY"
+    assert voice_state_to_expression("SPEAKING", emotion="calm") == "NORMAL"
+
+    engine.set_voice_state("LISTENING")
+    assert display.get_display_status()["face_expression"] == "LISTENING"
+
+    engine.set_voice_state("THINKING")
+    assert display.get_display_status()["face_expression"] == "THINKING"
+
+    engine.set_voice_state("CONFUSED")
+    assert display.get_display_status()["face_expression"] == "CONFUSED"
+
+    # STOP shows ALERT briefly, then returns automatically to NORMAL after timeout
+    engine.set_voice_state("STOP")
+    assert engine.get_snapshot().expression == "ALERT"
+    assert display.get_display_status()["face_expression"] == "ALERT"
+
+    clock.advance(2.5)
+    changed = engine.tick()
+    assert changed == "NORMAL"
+    assert display.get_display_status()["face_expression"] == "NORMAL"
+
+
+def test_obstacle_warning_override_and_sensor_timeout_display() -> None:
+    # Distance zones preserve existing thresholds cleanly
+    clear_zone = resolve_distance_display_state(65.0, valid_reading=True, warning_cm=25.0)
+    assert clear_zone["expression"] == "NORMAL"
+    assert clear_zone["warn_field"] == "CLEAR"
+
+    aware_zone = resolve_distance_display_state(35.0, valid_reading=True, warning_cm=25.0)
+    assert aware_zone["expression"] == "NORMAL"
+    assert aware_zone["warn_field"] == "NEAR"
+
+    warn_zone = resolve_distance_display_state(16.0, valid_reading=True, warning_cm=25.0)
+    assert warn_zone["expression"] == "ALERT"
+    assert warn_zone["obstacle_warning"] is True
+    assert warn_zone["movement_blocked"] is False
+
+    crit_zone = resolve_distance_display_state(7.5, valid_reading=True, warning_cm=25.0)
+    assert crit_zone["expression"] == "ALERT"
+    assert crit_zone["movement_blocked"] is True
+    assert crit_zone["warn_field"] == "CRITICAL"
+
+    err_zone = resolve_distance_display_state(None, valid_reading=False, warning_cm=25.0)
+    assert err_zone["expression"] == "ALERT"
+    assert err_zone["movement_blocked"] is True
+    assert err_zone["warn_field"] == "SENSOR_ERR"
+
+    # Obstacle safety overrides HAPPY / THINKING / SLEEP on live dispatcher
+    display, port, _ = _make_initialized_oled()
+    clock = FakeClock()
+    engine = OledFaceEngine(display_controller=display, clock_fn=clock)
+    engine.set_voice_state("HELLO", emotion="happy")
+    assert display.get_display_status()["face_expression"] == "HAPPY"
+
+    engine.update_safety_state(obstacle_alert=True, sensor_error=False)
+    assert engine.get_snapshot().expression == "ALERT"
+    assert display.get_display_status()["face_expression"] == "ALERT"
+
+    # Clear obstacle -> restores happy/normal cleanly
+    engine.update_safety_state(obstacle_alert=False, sensor_error=False)
+    assert display.get_display_status()["face_expression"] in ("NORMAL", "HAPPY")
+
+
+def test_dispatcher_sensor_timeout_sets_alert_and_sensor_err_on_oled() -> None:
+    port = FakePhase9SerialPort(fail_sensor=True)
+    dispatcher, _ = _make_3servo_setup(port=port)
+    display = DisplayController(hardware=dispatcher.hardware, settings=EmmaSettings(oled_i2c_address="0x3C"))
+    initialize_display(display)
+    dispatcher.display_controller = display
+    dispatcher.face_engine.display_controller = display
+
+    reply = dispatcher.handle_user_input("check distance")
+    assert reply is not None and "cannot confirm the area is clear" in reply.lower()
+    st = display.get_display_status()
+    assert st["face_expression"] == "ALERT"
+    assert st["fields"]["WARN"] == "SENSOR_ERR"
+    assert st["fields"]["MODE"] == "SENSOR_ERR"
+
+
+def test_arduino_disconnection_handled_gracefully_by_face_engine() -> None:
+    display, port, hw = _make_initialized_oled()
+    engine = OledFaceEngine(display_controller=display)
+    port.close()
+
+    # Should NOT raise SerialException into voice/vision callers
+    assert engine.set_voice_state("HELLO", emotion="happy").expression == "HAPPY"
+    assert engine.sync(force=True) is False
+    assert engine.trigger_blink() is False
+
+
+def test_non_blocking_animation_ticks_and_face_greeting_cooldown() -> None:
+    display, port, _ = _make_initialized_oled()
+    clock = FakeClock(initial=10.0)
+    engine = OledFaceEngine(
+        display_controller=display,
+        clock_fn=clock,
+        idle_sleep_seconds=30.0,
+        greeting_cooldown_seconds=20.0,
+        auto_blink_seconds=4.0,
+    )
+
+    t0 = time.monotonic()
+    engine.sync()
+    clock.advance(4.1)
+    assert engine.tick(allow_blink=True) == "BLINK"
+    assert time.monotonic() - t0 < 0.2  # Strictly non-blocking
+
+    # Idle sleep activates after 30s without blocking
+    clock.advance(31.0)
+    assert engine.tick(allow_blink=True) == "SLEEP"
+    assert display.get_display_status()["face_expression"] == "SLEEP"
+
+    # Voice activity wakes immediately to LISTENING
+    engine.set_voice_state("LISTENING")
+    assert display.get_display_status()["face_expression"] == "LISTENING"
+
+    # Registered person greeting cooldown + safe head greeting
+    port9 = FakePhase9SerialPort()
+    dispatcher, _ = _make_3servo_setup(port=port9)
+    display9 = DisplayController(hardware=dispatcher.hardware, settings=EmmaSettings(oled_i2c_address="0x3C"))
+    initialize_display(display9)
+    dispatcher.display_controller = display9
+    dispatcher.face_engine = OledFaceEngine(
+        display_controller=display9,
+        clock_fn=clock,
+        greeting_cooldown_seconds=20.0,
+    )
+
+    # Unknown face never triggers movement
+    cmds_before = len(port9.sent_commands)
+    assert dispatcher.greet_recognized_faces([], unknown_count=1, allow_head_greeting=True) is None
+    assert dispatcher.emotion.current_emotion == "curious"
+    assert len([c for c in port9.sent_commands[cmds_before:] if c.startswith("SERVO_MOVE")]) == 0
+
+    # Recognized person -> HAPPY eyes + safe head greeting + spoken greeting
+    msg1 = dispatcher.greet_recognized_faces(["Vivek"], unknown_count=0, allow_head_greeting=True)
+    assert msg1 == "Welcome back, Vivek!"
+    assert dispatcher.emotion.current_emotion == "happy"
+    assert display9.get_display_status()["face_expression"] == "HAPPY"
+    assert any(c.startswith("SERVO_MOVE HEAD") for c in port9.sent_commands)
+
+    # Repeated detection inside cooldown -> skipped
+    assert dispatcher.greet_recognized_faces(["Vivek"], unknown_count=0, allow_head_greeting=True) is None
+
+    # After cooldown expires -> greets again
+    clock.advance(21.0)
+    msg2 = dispatcher.greet_recognized_faces(["Vivek"], unknown_count=0, allow_head_greeting=True)
+    assert msg2 == "Welcome back, Vivek!"
+
+
+def test_conversation_loop_updates_oled_expressions_automatically() -> None:
+    display, port, _ = _make_initialized_oled()
+    dispatcher = emma_main.EmmaCommandDispatcher(display_controller=display)
+    brain = FakeBrainForIntegration()
+    voice = FakeVoiceForIntegration(["Hello Emma", "What time is it?", "stop Emma"])
+
+    code = emma_main.run_conversation_loop(
+        brain=brain,  # type: ignore[arg-type]
+        voice=voice,  # type: ignore[arg-type]
+        mode="text",
+        dispatcher=dispatcher,
+    )
+    assert code == 0
+    face_cmds = [c for c in port.sent_commands if c.startswith("DISPLAY_FACE ")]
+    assert "DISPLAY_FACE THINKING" in face_cmds
+    assert "DISPLAY_FACE HAPPY" in face_cmds
+    assert "DISPLAY_FACE CURIOUS" in face_cmds
+    assert "DISPLAY_FACE SLEEP" in face_cmds

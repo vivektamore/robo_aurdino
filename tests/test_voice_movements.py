@@ -126,6 +126,10 @@ class FakePhase9SerialPort:
             self._rx_buffer.append(f"OK:DISPLAY_INIT:{parts[1]}\n".encode("ascii"))
         elif verb == "DISPLAY_FIELD":
             self._rx_buffer.append(f"OK:DISPLAY_FIELD:{parts[1]}\n".encode("ascii"))
+        elif verb == "DISPLAY_FACE" and len(parts) in (2, 3):
+            self._rx_buffer.append(f"OK:DISPLAY_FACE:{parts[1]}\n".encode("ascii"))
+        elif verb == "DISPLAY_BLINK":
+            self._rx_buffer.append(b"OK:DISPLAY_BLINK\n")
         else:
             self._rx_buffer.append(f"ERR:UNKNOWN_CMD:{upper}\n".encode("ascii"))
         return len(data)
