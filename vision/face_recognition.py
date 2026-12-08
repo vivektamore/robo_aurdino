@@ -242,6 +242,7 @@ def capture_face_samples(
                 capture.read()
             try:
                 cv2.namedWindow(window_name)
+                cv2.setWindowProperty(window_name, cv2.WND_PROP_TOPMOST, 1)
                 cv2.setMouseCallback(window_name, _on_mouse)
             except Exception:
                 pass

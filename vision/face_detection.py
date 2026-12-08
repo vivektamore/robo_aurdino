@@ -74,12 +74,15 @@ def recognize_single_snapshot(
                 "recognized_names": [],
                 "unknown_count": 0,
                 "primary_face_x_ratio": None,
+                "best_confidence": 0.0,
             }
 
         matches = active_recognizer.recognize_faces_in_frame(frame, faces)
         recognized_names: List[str] = []
         unknown_count = 0
+        best_confidence = 0.0
         for match in matches:
+            best_confidence = max(best_confidence, float(match.get("confidence", 0.0)))
             if match.get("matched") and match.get("name") != "Unknown":
                 recognized_names.append(str(match["name"]))
             else:
@@ -94,6 +97,7 @@ def recognize_single_snapshot(
             "recognized_names": recognized_names,
             "unknown_count": unknown_count,
             "primary_face_x_ratio": x_ratio,
+            "best_confidence": round(best_confidence, 4),
         }
     finally:
         stop_camera(capture, destroy_windows=False)

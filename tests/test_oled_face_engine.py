@@ -351,11 +351,13 @@ def test_face_comeback_greeting_camera_check_and_registration_flow() -> None:
     i_who2 = recognize_voice_intent("Who i am ?")
     i_name = recognize_voice_intent("what is my name")
     i_cam = recognize_voice_intent("check camera")
+    i_open = recognize_voice_intent("open camera")
     i_reg = recognize_voice_intent("register my face")
     assert i_who is not None and i_who.intent == "CHECK_CAMERA"
     assert i_who2 is not None and i_who2.intent == "CHECK_CAMERA"
     assert i_name is not None and i_name.intent == "CHECK_CAMERA"
     assert i_cam is not None and i_cam.intent == "CHECK_CAMERA"
+    assert i_open is not None and i_open.intent == "OPEN_CAMERA"
     assert i_reg is not None and i_reg.intent == "REGISTER_FACE"
     assert extract_registration_name("register face Alice") == "Alice"
     assert extract_registration_name("register my face") is None

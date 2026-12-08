@@ -57,7 +57,7 @@ from hardware.servo_controller import (
     ServoTimeoutError,
 )
 from memory.emma_memory import EmmaMemory
-from vision.emma_vision import EmmaVisionError, load_face_detector
+from vision.emma_vision import EmmaVision, EmmaVisionError, load_face_detector
 from vision.face_detection import recognize_single_snapshot
 from vision.face_recognition import (
     ConsentRequiredError,
@@ -169,6 +169,14 @@ class EmmaCommandDispatcher:
             if res.get("greeting_message"):
                 return str(res["greeting_message"])
             if res.get("unknown_count", 0) > 0:
+                profiles = list_registered_faces()
+                if not profiles:
+                    return (
+                        "I can see someone, but no faces are registered on this computer yet. "
+                        "Say register my face to save your name."
+                    )
+                conf = res.get("best_confidence")
+                print(f"[Vision] Unknown face match confidence={conf} (registered profiles={len(profiles)}).")
                 return (
                     "I can see someone, but I do not recognize you yet. "
                     "Say register my face if you want me to remember you."
@@ -176,6 +184,16 @@ class EmmaCommandDispatcher:
             if res.get("error"):
                 return f"I could not check the camera right now ({res['error']})."
             return "I checked the camera, but I do not see anyone in front of me right now."
+
+        if intent_name == "OPEN_CAMERA":
+            try:
+                EmmaVision(
+                    camera_index=self.camera_index,
+                    enable_face_recognition=True,
+                ).run()
+                return "Closed the camera preview window."
+            except EmmaVisionError as exc:
+                return f"Could not open the camera window: {exc}"
 
         if intent_name == "REGISTER_FACE":
             return (
@@ -550,6 +568,7 @@ class EmmaCommandDispatcher:
                 "face_count": int(snap.get("face_count", 0)),
                 "recognized_names": list(snap.get("recognized_names", [])),
                 "unknown_count": int(snap.get("unknown_count", 0)),
+                "best_confidence": snap.get("best_confidence", 0.0),
                 "greeting_message": msg,
                 "error": None,
             }

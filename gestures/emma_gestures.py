@@ -26,6 +26,7 @@ ALLOWED_VOICE_INTENTS = frozenset(
         "WAVE_HELLO",
         "WAVE_BOTH_HANDS",
         "CHECK_CAMERA",
+        "OPEN_CAMERA",
         "REGISTER_FACE",
     }
 )
@@ -192,6 +193,13 @@ _INTENT_PATTERNS = (
             r"^(?:check|scan)\s+(?:the\s+)?(?:camera|my\s+face|face)$",
             r"^(?:can\s+you\s+)?see\s+me$",
             r"^(?:main\s+kaun\s+hoon|kaun\s+hai\s+samne|chehra\s+pehchano|camera\s+check\s+karo)$",
+        ),
+    ),
+    (
+        "OPEN_CAMERA",
+        (
+            r"^(?:open|show|start|launch)\s+(?:the\s+)?(?:camera|webcam|video|face\s+preview)$",
+            r"^camera\s+(?:kholo|dikhao|on\s+karo)$",
         ),
     ),
     (
