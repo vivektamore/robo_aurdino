@@ -347,10 +347,13 @@ def test_auto_ultrasonic_refreshes_oled_and_blocks_movements_automatically() -> 
 def test_face_comeback_greeting_camera_check_and_registration_flow() -> None:
     from gestures.emma_gestures import extract_registration_name, recognize_voice_intent
 
-    assert recognize_voice_intent("Who am I").intent == "CHECK_CAMERA"
-    assert recognize_voice_intent("check camera").intent == "CHECK_CAMERA"
-    assert recognize_voice_intent("register face Dhurvin").intent == "REGISTER_FACE"
-    assert extract_registration_name("register face Dhurvin") == "Dhurvin"
+    i_who = recognize_voice_intent("Who am I")
+    i_cam = recognize_voice_intent("check camera")
+    i_reg = recognize_voice_intent("register my face")
+    assert i_who is not None and i_who.intent == "CHECK_CAMERA"
+    assert i_cam is not None and i_cam.intent == "CHECK_CAMERA"
+    assert i_reg is not None and i_reg.intent == "REGISTER_FACE"
+    assert extract_registration_name("register face Alice") == "Alice"
     assert extract_registration_name("register my face") is None
 
     clock = FakeClock(initial=50.0)
@@ -371,17 +374,17 @@ def test_face_comeback_greeting_camera_check_and_registration_flow() -> None:
 
     snaps = iter(
         [
-            {"face_count": 1, "recognized_names": ["Dhurvin"], "unknown_count": 0, "primary_face_x_ratio": 0.25},
+            {"face_count": 1, "recognized_names": ["Alice"], "unknown_count": 0, "primary_face_x_ratio": 0.25},
             {"face_count": 0, "recognized_names": [], "unknown_count": 0, "primary_face_x_ratio": None},
             {"face_count": 0, "recognized_names": [], "unknown_count": 0, "primary_face_x_ratio": None},
-            {"face_count": 1, "recognized_names": ["Dhurvin"], "unknown_count": 0, "primary_face_x_ratio": 0.75},
+            {"face_count": 1, "recognized_names": ["Alice"], "unknown_count": 0, "primary_face_x_ratio": 0.75},
         ]
     )
     dispatcher._snapshot_fn = lambda: next(snaps)
 
-    # First appearance on left -> greets Dhurvin + HAPPY + turns head
+    # First appearance on left -> greets Alice + HAPPY + turns head
     r1 = dispatcher.check_camera_and_greet(allow_head_greeting=True)
-    assert r1["greeting_message"] == "Hi Dhurvin! Welcome back!"
+    assert r1["greeting_message"] == "Hi Alice! Welcome back!"
 
     # Leaves frame for 6 seconds -> absence tracked
     dispatcher.check_camera_and_greet(allow_head_greeting=True)
@@ -390,38 +393,54 @@ def test_face_comeback_greeting_camera_check_and_registration_flow() -> None:
 
     # Comes back on right (within 30s cooldown, but after absence reset) -> welcomes back again!
     r4 = dispatcher.check_camera_and_greet(allow_head_greeting=True)
-    assert r4["greeting_message"] == "Hi Dhurvin! Welcome back!"
+    assert r4["greeting_message"] == "Hi Alice! Welcome back!"
 
     # Explicit voice/text query "Who am I" greets immediately
     dispatcher._snapshot_fn = lambda: {
         "face_count": 1,
-        "recognized_names": ["Esha"],
+        "recognized_names": ["Bob"],
         "unknown_count": 0,
         "primary_face_x_ratio": 0.5,
     }
     who_reply = dispatcher.handle_user_input("Who am I?")
-    assert who_reply == "Hi Esha! I can see you."
+    assert who_reply == "Hi Bob! I can see you."
 
-    # Interactive face registration flow with voice consent
-    reg_calls = []
+    # Interactive registration where user enters any name dynamically + gives consent
+    reg_calls: List[dict[str, Any]] = []
 
-    def fake_register(**kwargs):
+    def fake_register(**kwargs: Any) -> dict[str, Any]:
         reg_calls.append(kwargs)
-        return {"name": kwargs["name"], "profile_id": "id1", "sample_count": 5}
+        return {"name": kwargs["name"], "profile_id": f"id_{len(reg_calls)}", "sample_count": 5}
 
     brain = FakeBrainForIntegration()
-    brain.set_active_user = lambda name: setattr(brain, "active_user", name)  # type: ignore[attr-defined]
-    voice = FakeVoiceForIntegration(["yes"])
+    setattr(brain, "set_active_user", lambda name: setattr(brain, "active_user", name))
+
+    # Person 1 enters custom name when prompted
+    voice1 = FakeVoiceForIntegration(["Guest One", "yes"])
     emma_main._handle_register_face_flow(
         brain=brain,  # type: ignore[arg-type]
-        voice=voice,  # type: ignore[arg-type]
+        voice=voice1,  # type: ignore[arg-type]
         mode="text",
         dispatcher=dispatcher,
-        user_text="register face Esha",
+        user_text="register my face",
         register_fn=fake_register,
     )
-    assert reg_calls and reg_calls[0]["name"] == "Esha"
+    assert reg_calls[0]["name"] == "Guest One"
     assert reg_calls[0]["auto_capture"] is True
     assert reg_calls[0]["consent_given"] is True
-    assert getattr(brain, "active_user", None) == "Esha"
-    assert any("Hi Esha! Your face is registered" in m for m in voice.spoken)
+    assert getattr(brain, "active_user", None) == "Guest One"
+    assert any("Hi Guest One! Your face is registered" in m for m in voice1.spoken)
+
+    # Person 2 can also register with another entered name
+    voice2 = FakeVoiceForIntegration(["Guest Two", "yes"])
+    emma_main._handle_register_face_flow(
+        brain=brain,  # type: ignore[arg-type]
+        voice=voice2,  # type: ignore[arg-type]
+        mode="text",
+        dispatcher=dispatcher,
+        user_text="register my face",
+        register_fn=fake_register,
+    )
+    assert len(reg_calls) == 2
+    assert reg_calls[1]["name"] == "Guest Two"
+    assert getattr(brain, "active_user", None) == "Guest Two"
