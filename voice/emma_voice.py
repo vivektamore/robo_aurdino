@@ -71,9 +71,9 @@ class EmmaVoice:
 
         if recognizer is None:
             self._recognizer.pause_threshold = 0.8
-            self._recognizer.phrase_threshold = 0.25
-            self._recognizer.non_speaking_duration = 0.4
-            self._recognizer.dynamic_energy_threshold = True
+            self._recognizer.phrase_threshold = 0.35
+            self._recognizer.non_speaking_duration = 0.45
+            self._recognizer.dynamic_energy_threshold = False
 
     def _notify_state(self, state: str) -> None:
         """Emit non-blocking voice pipeline state notifications if subscribed."""
@@ -153,11 +153,11 @@ class EmmaVoice:
                 current_threshold = getattr(self._recognizer, "energy_threshold", 300)
                 if not self._mic_calibrated or current_threshold > 1200:
                     self._print_fn("EMMA: Adjusting for background noise... please wait.")
-                    self._recognizer.adjust_for_ambient_noise(source, duration=0.4)
+                    self._recognizer.adjust_for_ambient_noise(source, duration=0.6)
                     calibrated = getattr(self._recognizer, "energy_threshold", 300)
                     if isinstance(calibrated, (int, float)):
                         self._recognizer.energy_threshold = int(
-                            max(150.0, min(900.0, float(calibrated)))
+                            max(250.0, min(750.0, float(calibrated)))
                         )
                     self._mic_calibrated = True
 
@@ -169,7 +169,7 @@ class EmmaVoice:
                     phrase_time_limit=self.settings.voice_phrase_limit,
                 )
         except sr.WaitTimeoutError:
-            if getattr(self._recognizer, "energy_threshold", 300) > 600:
+            if getattr(self._recognizer, "energy_threshold", 300) > 1200:
                 self._mic_calibrated = False
             self._notify_state("WAITING")
             self._print_fn("[Voice] No speech detected before timeout.")
@@ -182,6 +182,20 @@ class EmmaVoice:
             raise EmmaMicrophoneUnavailableError(
                 f"Failed to capture audio from microphone: {exc}"
             ) from exc
+
+        raw_fn = getattr(audio, "get_raw_data", None)
+        sr_rate = getattr(audio, "sample_rate", None)
+        sr_width = getattr(audio, "sample_width", None)
+        if (
+            callable(raw_fn)
+            and isinstance(sr_rate, int)
+            and isinstance(sr_width, int)
+            and sr_rate > 0
+            and sr_width > 0
+        ):
+            clip_seconds = len(raw_fn()) / float(sr_rate * sr_width)
+            if clip_seconds < 0.30:
+                return None
 
         try:
             recognize_google = getattr(self._recognizer, "recognize_google")
@@ -196,7 +210,7 @@ class EmmaVoice:
                 self._print_fn(f"You (voice): {cleaned}")
             return cleaned or None
         except sr.UnknownValueError:
-            if getattr(self._recognizer, "energy_threshold", 300) > 600:
+            if getattr(self._recognizer, "energy_threshold", 300) > 1200:
                 self._mic_calibrated = False
             self._notify_state("CONFUSED")
             self._print_fn("[Voice] Sorry, I could not understand what was said.")

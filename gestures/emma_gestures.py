@@ -106,7 +106,7 @@ _INTENT_PATTERNS = (
     (
         "LOOK_LEFT",
         (
-            r"^(?:look|turn(?:\s+(?:your\s+)?head)?|rotate(?:\s+(?:your\s+)?head)?|face)(?:\s+to\s+the|\s+to)?\s+left$",
+            r"^(?:look|turn(?:\s+(?:your\s+)?head)?|sun(?:\s+(?:your\s+)?head)?|rotate(?:\s+(?:your\s+)?head)?|face)(?:\s+to\s+the|\s+to)?\s+left$",
             r"^head\s+(?:to\s+the\s+)?left$",
             r"^(?:left|baye|bayen|left\s+side)\s+dekho$",
             r"^(?:apna\s+)?(?:sar|head)\s+(?:left|baye|bayen)\s+(?:ghumao|karo|turn\s+karo)$",
@@ -115,7 +115,7 @@ _INTENT_PATTERNS = (
     (
         "LOOK_RIGHT",
         (
-            r"^(?:look|turn(?:\s+(?:your\s+)?head)?|rotate(?:\s+(?:your\s+)?head)?|face)(?:\s+to\s+the|\s+to)?\s+right$",
+            r"^(?:look|turn(?:\s+(?:your\s+)?head)?|sun(?:\s+(?:your\s+)?head)?|rotate(?:\s+(?:your\s+)?head)?|face)(?:\s+to\s+the|\s+to)?\s+right$",
             r"^head\s+(?:to\s+the\s+)?right$",
             r"^(?:right|daye|dayen|right\s+side)\s+dekho$",
             r"^(?:apna\s+)?(?:sar|head)\s+(?:right|daye|dayen)\s+(?:ghumao|karo|turn\s+karo)$",

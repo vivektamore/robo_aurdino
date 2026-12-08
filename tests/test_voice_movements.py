@@ -444,5 +444,7 @@ def test_hinglish_voice_intents_match_allowed_movements() -> None:
     assert recognize_voice_intent("wave left").intent == "MOVE_LEFT_HAND"
     assert recognize_voice_intent("wave right").intent == "MOVE_RIGHT_HAND"
     assert recognize_voice_intent("look center").intent == "LOOK_STRAIGHT"
+    assert recognize_voice_intent("Sun head left").intent == "LOOK_LEFT"
+    assert recognize_voice_intent("sun head right").intent == "LOOK_RIGHT"
     # Normal Hindi conversation must NOT trigger hardware movements
     assert recognize_voice_intent("Aap kaise ho EMMA") is None
