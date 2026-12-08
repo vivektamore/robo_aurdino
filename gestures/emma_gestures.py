@@ -25,6 +25,8 @@ ALLOWED_VOICE_INTENTS = frozenset(
         "CHECK_STATUS",
         "WAVE_HELLO",
         "WAVE_BOTH_HANDS",
+        "CHECK_CAMERA",
+        "REGISTER_FACE",
     }
 )
 
@@ -181,6 +183,23 @@ _INTENT_PATTERNS = (
             r"^(?:hello\s+|hi\s+)?wave\s+karo$",
         ),
     ),
+    (
+        "CHECK_CAMERA",
+        (
+            r"^(?:who\s+am\s+i|who\s+is\s+(?:here|there|in\s+front(?:\s+of\s+you)?))$",
+            r"^(?:recognize|identify)\s+(?:me|my\s+face|face|who\s+i\s+am)$",
+            r"^(?:check|scan)\s+(?:the\s+)?(?:camera|my\s+face|face)$",
+            r"^(?:can\s+you\s+)?see\s+me$",
+            r"^(?:main\s+kaun\s+hoon|kaun\s+hai\s+samne|chehra\s+pehchano|camera\s+check\s+karo)$",
+        ),
+    ),
+    (
+        "REGISTER_FACE",
+        (
+            r"^(?:register|save|capture|learn|remember)\s+(?:my\s+|new\s+|a\s+)?face(?:\s+(?:for|as|of|name))?(?:\s+[a-z][a-z\s]{0,30})?$",
+            r"^(?:mera\s+)?(?:chehra|face)\s+(?:save|register)\s+karo(?:\s+[a-z][a-z\s]{0,30})?$",
+        ),
+    ),
 )
 
 
@@ -223,3 +242,18 @@ def validate_voice_intent(intent: VoiceIntent) -> str:
     if not isinstance(intent, VoiceIntent) or intent.intent not in ALLOWED_VOICE_INTENTS:
         raise ValueError(f"Unsupported or unvalidated voice intent: {intent!r}")
     return intent.intent
+
+
+def extract_registration_name(text: str) -> Optional[str]:
+    """Extract an optional person name from a REGISTER_FACE voice/text command."""
+    stripped = _strip_polite_prefix(normalize_phrase(text))
+    for pat in (
+        r"^(?:register|save|capture|learn|remember)\s+(?:my\s+|new\s+|a\s+)?face(?:\s+(?:for|as|of|name))?\s+([a-z][a-z\s]{0,30})$",
+        r"^(?:mera\s+)?(?:chehra|face)\s+(?:save|register)\s+karo\s+([a-z][a-z\s]{0,30})$",
+    ):
+        match = re.match(pat, stripped)
+        if match:
+            candidate = " ".join(match.group(1).strip().split())
+            if candidate:
+                return candidate.title()
+    return None

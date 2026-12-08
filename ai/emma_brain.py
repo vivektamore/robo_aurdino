@@ -100,6 +100,7 @@ class EmmaBrain:
         self.memory = memory if memory is not None else EmmaMemory()
         self._history: List[ChatCompletionMessageParam] = []
         self._pending_clear_confirmation: bool = False
+        self._active_user_name: Optional[str] = None
 
         if client is not None:
             self._client = client
@@ -118,9 +119,19 @@ class EmmaBrain:
         """Clear the current in-session conversation history."""
         self._history.clear()
 
+    def set_active_user(self, name: Optional[str]) -> None:
+        """Track the currently recognized person in front of EMMA."""
+        clean = " ".join(str(name).strip().split()) if name else ""
+        self._active_user_name = clean if clean and clean.lower() != "unknown" else None
+
     def _build_system_prompt_with_memory(self, user_text: str) -> str:
         """Attach only relevant local memory snippets to the system prompt."""
         context_lines: List[str] = []
+
+        if self._active_user_name:
+            context_lines.append(
+                f"- Person currently in front of EMMA: {self._active_user_name}"
+            )
 
         preferred_name = self.memory.get_preferred_name()
         if preferred_name:

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Sequence, Tuple
 
 from hardware.display_controller import DisplayController, DisplayControllerError
 from hardware.emma_hardware import ArduinoHardwareError
@@ -155,6 +155,7 @@ class OledFaceEngine:
         confused_seconds: float = 2.5,
         idle_sleep_seconds: Optional[float] = None,
         greeting_cooldown_seconds: float = 30.0,
+        return_absence_seconds: float = 5.0,
         auto_blink_seconds: float = 4.0,
     ) -> None:
         self.display_controller = display_controller
@@ -163,6 +164,7 @@ class OledFaceEngine:
         self.confused_seconds = max(0.2, float(confused_seconds))
         self.idle_sleep_seconds = idle_sleep_seconds
         self.greeting_cooldown_seconds = max(0.0, float(greeting_cooldown_seconds))
+        self.return_absence_seconds = max(0.0, float(return_absence_seconds))
         self.auto_blink_seconds = max(0.5, float(auto_blink_seconds))
 
         now = self._clock_fn()
@@ -178,6 +180,7 @@ class OledFaceEngine:
         self._last_activity_at: float = now
         self._next_blink_at: float = now + self.auto_blink_seconds
         self._last_greeted: Dict[str, float] = {}
+        self._absent_since: Dict[str, float] = {}
         self._last_synced_face: Optional[Tuple[str, str]] = None
         self._last_error: str = ""
 
@@ -266,6 +269,27 @@ class OledFaceEngine:
             self.sync()
         return self.get_snapshot()
 
+    def update_present_faces(self, present_names: Sequence[str]) -> None:
+        """Reset greeting cooldown once a previously greeted person leaves and stays away."""
+        now = self._clock_fn()
+        present_keys = {
+            str(n).strip().lower()
+            for n in present_names
+            if str(n).strip() and str(n).strip().lower() != "unknown"
+        }
+        for key in present_keys:
+            self._absent_since.pop(key, None)
+
+        for key in list(self._last_greeted.keys()):
+            if key in present_keys:
+                continue
+            absent_at = self._absent_since.get(key)
+            if absent_at is None:
+                self._absent_since[key] = now
+            elif (now - absent_at) >= self.return_absence_seconds:
+                self._last_greeted.pop(key, None)
+                self._absent_since.pop(key, None)
+
     def should_greet_person(self, name: str) -> bool:
         """Return True if a recognized person has passed the greeting cooldown."""
         clean = str(name).strip()
@@ -273,6 +297,7 @@ class OledFaceEngine:
             return False
         now = self._clock_fn()
         key = clean.lower()
+        self._absent_since.pop(key, None)
         last = self._last_greeted.get(key)
         if last is not None and (now - last) < self.greeting_cooldown_seconds:
             return False

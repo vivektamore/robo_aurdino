@@ -272,7 +272,7 @@ def test_non_blocking_animation_ticks_and_face_greeting_cooldown() -> None:
 
     # Recognized person -> HAPPY eyes + safe head greeting + spoken greeting
     msg1 = dispatcher.greet_recognized_faces(["Vivek"], unknown_count=0, allow_head_greeting=True)
-    assert msg1 == "Welcome back, Vivek!"
+    assert msg1 == "Hi Vivek! Welcome back!"
     assert dispatcher.emotion.current_emotion == "happy"
     assert display9.get_display_status()["face_expression"] == "HAPPY"
     assert any(c.startswith("SERVO_MOVE HEAD") for c in port9.sent_commands)
@@ -283,7 +283,7 @@ def test_non_blocking_animation_ticks_and_face_greeting_cooldown() -> None:
     # After cooldown expires -> greets again
     clock.advance(21.0)
     msg2 = dispatcher.greet_recognized_faces(["Vivek"], unknown_count=0, allow_head_greeting=True)
-    assert msg2 == "Welcome back, Vivek!"
+    assert msg2 == "Hi Vivek! Welcome back!"
 
 
 def test_conversation_loop_updates_oled_expressions_automatically() -> None:
@@ -342,3 +342,86 @@ def test_auto_ultrasonic_refreshes_oled_and_blocks_movements_automatically() -> 
     assert any("Moved left hand to 125 degrees" in msg for msg in voice.spoken)
     assert display.get_display_status()["fields"]["DIST"] == "55.0 cm"
     assert display.get_display_status()["fields"]["WARN"] == "CLEAR"
+
+
+def test_face_comeback_greeting_camera_check_and_registration_flow() -> None:
+    from gestures.emma_gestures import extract_registration_name, recognize_voice_intent
+
+    assert recognize_voice_intent("Who am I").intent == "CHECK_CAMERA"
+    assert recognize_voice_intent("check camera").intent == "CHECK_CAMERA"
+    assert recognize_voice_intent("register face Dhurvin").intent == "REGISTER_FACE"
+    assert extract_registration_name("register face Dhurvin") == "Dhurvin"
+    assert extract_registration_name("register my face") is None
+
+    clock = FakeClock(initial=50.0)
+    port = FakePhase9SerialPort()
+    dispatcher, _ = _make_3servo_setup(port=port)
+    display = DisplayController(
+        hardware=dispatcher.hardware,
+        settings=EmmaSettings(oled_i2c_address="0x3C"),
+    )
+    initialize_display(display)
+    dispatcher.display_controller = display
+    dispatcher.face_engine = OledFaceEngine(
+        display_controller=display,
+        clock_fn=clock,
+        greeting_cooldown_seconds=30.0,
+        return_absence_seconds=5.0,
+    )
+
+    snaps = iter(
+        [
+            {"face_count": 1, "recognized_names": ["Dhurvin"], "unknown_count": 0, "primary_face_x_ratio": 0.25},
+            {"face_count": 0, "recognized_names": [], "unknown_count": 0, "primary_face_x_ratio": None},
+            {"face_count": 0, "recognized_names": [], "unknown_count": 0, "primary_face_x_ratio": None},
+            {"face_count": 1, "recognized_names": ["Dhurvin"], "unknown_count": 0, "primary_face_x_ratio": 0.75},
+        ]
+    )
+    dispatcher._snapshot_fn = lambda: next(snaps)
+
+    # First appearance on left -> greets Dhurvin + HAPPY + turns head
+    r1 = dispatcher.check_camera_and_greet(allow_head_greeting=True)
+    assert r1["greeting_message"] == "Hi Dhurvin! Welcome back!"
+
+    # Leaves frame for 6 seconds -> absence tracked
+    dispatcher.check_camera_and_greet(allow_head_greeting=True)
+    clock.advance(6.0)
+    dispatcher.check_camera_and_greet(allow_head_greeting=True)
+
+    # Comes back on right (within 30s cooldown, but after absence reset) -> welcomes back again!
+    r4 = dispatcher.check_camera_and_greet(allow_head_greeting=True)
+    assert r4["greeting_message"] == "Hi Dhurvin! Welcome back!"
+
+    # Explicit voice/text query "Who am I" greets immediately
+    dispatcher._snapshot_fn = lambda: {
+        "face_count": 1,
+        "recognized_names": ["Esha"],
+        "unknown_count": 0,
+        "primary_face_x_ratio": 0.5,
+    }
+    who_reply = dispatcher.handle_user_input("Who am I?")
+    assert who_reply == "Hi Esha! I can see you."
+
+    # Interactive face registration flow with voice consent
+    reg_calls = []
+
+    def fake_register(**kwargs):
+        reg_calls.append(kwargs)
+        return {"name": kwargs["name"], "profile_id": "id1", "sample_count": 5}
+
+    brain = FakeBrainForIntegration()
+    brain.set_active_user = lambda name: setattr(brain, "active_user", name)  # type: ignore[attr-defined]
+    voice = FakeVoiceForIntegration(["yes"])
+    emma_main._handle_register_face_flow(
+        brain=brain,  # type: ignore[arg-type]
+        voice=voice,  # type: ignore[arg-type]
+        mode="text",
+        dispatcher=dispatcher,
+        user_text="register face Esha",
+        register_fn=fake_register,
+    )
+    assert reg_calls and reg_calls[0]["name"] == "Esha"
+    assert reg_calls[0]["auto_capture"] is True
+    assert reg_calls[0]["consent_given"] is True
+    assert getattr(brain, "active_user", None) == "Esha"
+    assert any("Hi Esha! Your face is registered" in m for m in voice.spoken)

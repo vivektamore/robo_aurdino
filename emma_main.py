@@ -17,7 +17,8 @@ Runs a safe modular loop:
 from __future__ import annotations
 
 import argparse
-from typing import Any, Dict, Optional, Sequence
+import time
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from ai.emma_brain import (
     EmmaBrain,
@@ -28,6 +29,7 @@ from config.settings import EmmaSettings, load_settings
 from emotion.emma_emotion import EmmaEmotion
 from gestures.emma_gestures import (
     VoiceIntent,
+    extract_registration_name,
     recognize_voice_intent,
     validate_voice_intent,
 )
@@ -57,7 +59,13 @@ from hardware.servo_controller import (
 from memory.emma_memory import EmmaMemory
 from vision.emma_vision import EmmaVisionError, load_face_detector
 from vision.face_detection import recognize_single_snapshot
-from vision.face_recognition import list_registered_faces
+from vision.face_recognition import (
+    ConsentRequiredError,
+    DuplicateProfileError,
+    FaceRecognitionError,
+    list_registered_faces,
+    register_face,
+)
 from voice.emma_voice import (
     EmmaVoice,
     EmmaVoiceError,
@@ -78,6 +86,8 @@ class EmmaCommandDispatcher:
         emotion: Optional[EmmaEmotion] = None,
         face_engine: Optional[OledFaceEngine] = None,
         auto_ultrasonic: bool = False,
+        camera_index: int = 0,
+        snapshot_fn: Optional[Callable[[], Dict[str, Any]]] = None,
     ) -> None:
         self.hardware = hardware
         self.servo_controller = servo_controller
@@ -91,6 +101,9 @@ class EmmaCommandDispatcher:
             else OledFaceEngine(display_controller=display_controller)
         )
         self.auto_ultrasonic: bool = bool(auto_ultrasonic)
+        self.camera_index: int = max(0, int(camera_index))
+        self._snapshot_fn = snapshot_fn
+        self.last_recognized_names: List[str] = []
         self._obstacle_blocked: bool = False
         self._obstacle_block_reason: str = ""
 
@@ -150,6 +163,25 @@ class EmmaCommandDispatcher:
 
         if intent_name == "CHECK_DISTANCE":
             return self._handle_check_distance()
+
+        if intent_name == "CHECK_CAMERA":
+            res = self.check_camera_and_greet(allow_head_greeting=True, force_greet=True)
+            if res.get("greeting_message"):
+                return str(res["greeting_message"])
+            if res.get("unknown_count", 0) > 0:
+                return (
+                    "I can see someone, but I do not recognize you yet. "
+                    "Say register my face if you want me to remember you."
+                )
+            if res.get("error"):
+                return f"I could not check the camera right now ({res['error']})."
+            return "I checked the camera, but I do not see anyone in front of me right now."
+
+        if intent_name == "REGISTER_FACE":
+            return (
+                "Say register my face inside interactive mode so I can confirm consent "
+                "and capture your face samples."
+            )
 
         if not self._is_connected() or self.movement_controller is None:
             self._safe_update_display(connection_status="OFFLINE", operating_mode="NO_HW")
@@ -400,6 +432,8 @@ class EmmaCommandDispatcher:
         recognized_names: Sequence[str],
         unknown_count: int = 0,
         allow_head_greeting: bool = False,
+        primary_face_x_ratio: Optional[float] = None,
+        force_greet: bool = False,
     ) -> Optional[str]:
         """Update emotion/OLED on face detection and greet registered users with cooldown."""
         cleaned_names = [
@@ -407,11 +441,21 @@ class EmmaCommandDispatcher:
             for n in recognized_names
             if str(n).strip() and str(n).strip().lower() != "unknown"
         ]
+        self.last_recognized_names = list(cleaned_names)
+        self.face_engine.update_present_faces(cleaned_names)
         self.emotion.update_from_vision(
             recognized_names=cleaned_names,
             unknown_count=unknown_count,
         )
         self.face_engine.set_emotion(self.emotion.current_emotion, sync_now=False)
+
+        gaze = "CENTER"
+        if primary_face_x_ratio is not None:
+            if primary_face_x_ratio < 0.38:
+                gaze = "LEFT"
+            elif primary_face_x_ratio > 0.62:
+                gaze = "RIGHT"
+        self.face_engine.set_gaze(gaze, sync_now=False)
 
         if not cleaned_names:
             self._safe_update_display(
@@ -419,11 +463,24 @@ class EmmaCommandDispatcher:
             )
             return None
 
-        due_names = [n for n in cleaned_names if self.face_engine.should_greet_person(n)]
+        due_names = (
+            list(cleaned_names)
+            if force_greet
+            else [n for n in cleaned_names if self.face_engine.should_greet_person(n)]
+        )
         if not due_names:
             return None
 
-        self.face_engine.set_voice_state("HELLO", emotion="happy", sync_now=False)
+        self.face_engine.set_voice_state("HELLO", emotion="happy", gaze=gaze, sync_now=False)
+        if (
+            allow_head_greeting
+            and self.auto_ultrasonic
+            and self._is_connected()
+            and self.sensor_controller is not None
+            and self.sensor_controller.get_sensor_status().get("initialized")
+        ):
+            self.refresh_ultrasonic_safety()
+
         if (
             allow_head_greeting
             and self._is_connected()
@@ -440,11 +497,18 @@ class EmmaCommandDispatcher:
                 if "HEAD" in servos:
                     head_info = servos["HEAD"]
                     neutral = int(head_info.get("neutral_angle", 90))
+                    min_a = int(head_info.get("min_angle", 70))
                     max_a = int(head_info.get("max_angle", 110))
-                    nod_target = min(max_a, neutral + 10)
-                    if nod_target != neutral:
-                        self.movement_controller.look_left(angle=nod_target)
+                    if gaze == "RIGHT":
+                        turn_target = max(min_a, neutral - 12)
+                        if turn_target != neutral:
+                            self.movement_controller.look_right(angle=turn_target)
+                    else:
+                        turn_target = min(max_a, neutral + 12)
+                        if turn_target != neutral:
+                            self.movement_controller.look_left(angle=turn_target)
                     self.movement_controller.look_straight()
+                    self.face_engine.set_gaze("CENTER", sync_now=False)
             except (
                 MovementConflictError,
                 ServoEmergencyStopError,
@@ -458,7 +522,45 @@ class EmmaCommandDispatcher:
             connection_status="ONLINE" if self._is_connected() else "OFFLINE",
             operating_mode="GREET",
         )
-        return f"Welcome back, {', '.join(due_names)}!"
+        joined = " and ".join(due_names) if len(due_names) <= 2 else ", ".join(due_names)
+        if force_greet:
+            return f"Hi {joined}! I can see you."
+        return f"Hi {joined}! Welcome back!"
+
+    def check_camera_and_greet(
+        self,
+        allow_head_greeting: bool = True,
+        force_greet: bool = False,
+    ) -> Dict[str, Any]:
+        """Take one webcam snapshot, recognize faces, and greet if newly/returning visible."""
+        try:
+            snap = (
+                self._snapshot_fn()
+                if callable(self._snapshot_fn)
+                else recognize_single_snapshot(camera_index=self.camera_index)
+            )
+            msg = self.greet_recognized_faces(
+                recognized_names=snap.get("recognized_names", []),
+                unknown_count=int(snap.get("unknown_count", 0)),
+                allow_head_greeting=allow_head_greeting,
+                primary_face_x_ratio=snap.get("primary_face_x_ratio"),
+                force_greet=force_greet,
+            )
+            return {
+                "face_count": int(snap.get("face_count", 0)),
+                "recognized_names": list(snap.get("recognized_names", [])),
+                "unknown_count": int(snap.get("unknown_count", 0)),
+                "greeting_message": msg,
+                "error": None,
+            }
+        except EmmaVisionError as exc:
+            return {
+                "face_count": 0,
+                "recognized_names": [],
+                "unknown_count": 0,
+                "greeting_message": None,
+                "error": str(exc),
+            }
 
     def handle_user_input(self, user_text: str) -> Optional[str]:
         """Return a handled hardware/status response, or None for normal AI chat."""
@@ -546,6 +648,7 @@ def setup_hardware_dispatcher(
         sensor_controller=sensor,
         display_controller=display,
         auto_ultrasonic=auto_sensor_enabled,
+        camera_index=settings.camera_index,
     )
     if auto_sensor_enabled and sensor.get_sensor_status().get("initialized"):
         dispatcher.refresh_ultrasonic_safety()
@@ -669,11 +772,84 @@ def _is_greeting_phrase(text: str) -> bool:
     )
 
 
+def _listen_once_with_fallback(voice: EmmaVoice, mode: str) -> Optional[str]:
+    try:
+        return voice.listen(mode=mode)
+    except EmmaVoiceError as exc:
+        print(f"[Voice Error] {exc}")
+        return voice.listen_text()
+
+
+def _handle_register_face_flow(
+    brain: EmmaBrain,
+    voice: EmmaVoice,
+    mode: str,
+    dispatcher: EmmaCommandDispatcher,
+    user_text: str,
+    register_fn: Callable[..., Dict[str, Any]] = register_face,
+) -> None:
+    """Guide consent + name + auto face capture inside voice/text mode."""
+    name = extract_registration_name(user_text)
+    if not name:
+        dispatcher.face_engine.set_voice_state("CURIOUS", emotion="curious")
+        voice.speak("Sure! What name should I save for your face?")
+        spoken_name = _listen_once_with_fallback(voice, mode)
+        if not spoken_name or is_exit_command(spoken_name):
+            voice.speak("Okay, cancelled face registration.")
+            return
+        name = " ".join(spoken_name.strip().split()).title()
+
+    dispatcher.face_engine.set_voice_state("CURIOUS", emotion="curious")
+    voice.speak(
+        f"Do you give permission to save {name}'s face locally on this computer? Say or type yes to confirm."
+    )
+    consent_reply = _listen_once_with_fallback(voice, mode)
+    consent_norm = " ".join((consent_reply or "").strip().lower().split())
+    if consent_norm not in {"yes", "y", "yeah", "haan", "ha", "ok", "okay", "sure", "confirm"}:
+        voice.speak("Okay, face registration cancelled without saving.")
+        dispatcher.face_engine.set_voice_state("WAITING", emotion="calm")
+        return
+
+    dispatcher.face_engine.set_voice_state("THINKING", emotion="curious")
+    voice.speak(f"Looking at the camera now to capture {name}'s face automatically.")
+    try:
+        profile = register_fn(
+            name=name,
+            consent_given=True,
+            camera_index=dispatcher.camera_index,
+            auto_capture=True,
+        )
+        saved_name = str(profile.get("name", name))
+        set_user = getattr(brain, "set_active_user", None)
+        if callable(set_user):
+            set_user(saved_name)
+        dispatcher.greet_recognized_faces(
+            recognized_names=[saved_name],
+            unknown_count=0,
+            allow_head_greeting=True,
+            force_greet=True,
+        )
+        voice.speak(f"Hi {saved_name}! Your face is registered and I will greet you when you come back.")
+    except DuplicateProfileError as exc:
+        dispatcher.emotion.set_emotion("happy", "Already registered face")
+        dispatcher.face_engine.set_voice_state("HELLO", emotion="happy")
+        voice.speak(f"I already know you, {name}! ({exc})")
+    except (ConsentRequiredError, FaceRecognitionError, EmmaVisionError) as exc:
+        dispatcher.face_engine.set_voice_state("CONFUSED")
+        voice.speak(f"Could not register face: {exc}")
+    finally:
+        dispatcher.face_engine.set_voice_state(
+            "WAITING", emotion=dispatcher.emotion.current_emotion
+        )
+
+
 def run_conversation_loop(
     brain: EmmaBrain,
     voice: EmmaVoice,
     mode: str = "auto",
     dispatcher: Optional[EmmaCommandDispatcher] = None,
+    enable_vision: bool = False,
+    vision_poll_seconds: float = 8.0,
 ) -> int:
     """Run the interactive listen -> intent/brain -> speak loop until 'stop Emma'."""
     active_dispatcher = dispatcher if dispatcher is not None else EmmaCommandDispatcher()
@@ -691,6 +867,7 @@ def run_conversation_loop(
     active_dispatcher.face_engine.set_voice_state(
         "WAITING", emotion=active_dispatcher.emotion.current_emotion
     )
+    last_vision_check = time.monotonic()
 
     while True:
         if (
@@ -699,6 +876,25 @@ def run_conversation_loop(
             and active_dispatcher.sensor_controller.get_sensor_status().get("initialized")
         ):
             active_dispatcher.refresh_ultrasonic_safety()
+
+        if enable_vision and (time.monotonic() - last_vision_check) >= vision_poll_seconds:
+            last_vision_check = time.monotonic()
+            vis = active_dispatcher.check_camera_and_greet(
+                allow_head_greeting=True,
+                force_greet=False,
+            )
+            if vis.get("recognized_names"):
+                set_user = getattr(brain, "set_active_user", None)
+                if callable(set_user):
+                    set_user(vis["recognized_names"][0])
+            if vis.get("greeting_message"):
+                active_dispatcher.face_engine.set_voice_state(
+                    "HELLO", emotion="happy"
+                )
+                voice.speak(str(vis["greeting_message"]))
+                active_dispatcher.face_engine.set_voice_state(
+                    "WAITING", emotion=active_dispatcher.emotion.current_emotion
+                )
 
         if not (
             active_dispatcher.servo_controller is not None
@@ -725,9 +921,25 @@ def run_conversation_loop(
             voice.speak("Goodbye! Shutting down conversation mode.")
             return 0
 
+        # Check interactive face registration before standard intent dispatch
+        parsed_intent = recognize_voice_intent(user_text)
+        if parsed_intent is not None and parsed_intent.intent == "REGISTER_FACE":
+            _handle_register_face_flow(
+                brain=brain,
+                voice=voice,
+                mode=mode,
+                dispatcher=active_dispatcher,
+                user_text=user_text,
+            )
+            continue
+
         # Check allowlisted voice intents (with STOP highest priority) BEFORE OpenAI.
         handled_reply = active_dispatcher.handle_user_input(user_text)
         if handled_reply is not None:
+            if active_dispatcher.last_recognized_names:
+                set_user = getattr(brain, "set_active_user", None)
+                if callable(set_user):
+                    set_user(active_dispatcher.last_recognized_names[0])
             active_dispatcher.face_engine.set_voice_state(
                 "SPEAKING", emotion=active_dispatcher.emotion.current_emotion
             )
@@ -824,7 +1036,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 recognized_names=snap["recognized_names"],
                 unknown_count=snap["unknown_count"],
                 allow_head_greeting=False,
+                primary_face_x_ratio=snap.get("primary_face_x_ratio"),
             )
+            if snap.get("recognized_names"):
+                brain.set_active_user(snap["recognized_names"][0])
             if greeting_msg:
                 voice.speak(greeting_msg)
             elif snap["unknown_count"] > 0:
@@ -838,6 +1053,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             voice=voice,
             mode=active_mode,
             dispatcher=dispatcher,
+            enable_vision=args.enable_vision,
         )
     except KeyboardInterrupt:
         print("\nEMMA: Emergency stop triggered by user interrupt.")

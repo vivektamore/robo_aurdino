@@ -73,6 +73,7 @@ def recognize_single_snapshot(
                 "face_count": 0,
                 "recognized_names": [],
                 "unknown_count": 0,
+                "primary_face_x_ratio": None,
             }
 
         matches = active_recognizer.recognize_faces_in_frame(frame, faces)
@@ -84,10 +85,15 @@ def recognize_single_snapshot(
             else:
                 unknown_count += 1
 
+        img_w = int(frame.shape[1]) if hasattr(frame, "shape") and len(frame.shape) >= 2 else 0
+        px, _py, pw, _ph = faces[0]
+        x_ratio = ((float(px) + float(pw) / 2.0) / float(img_w)) if img_w > 0 else None
+
         return {
             "face_count": len(faces),
             "recognized_names": recognized_names,
             "unknown_count": unknown_count,
+            "primary_face_x_ratio": x_ratio,
         }
     finally:
         stop_camera(capture, destroy_windows=False)
