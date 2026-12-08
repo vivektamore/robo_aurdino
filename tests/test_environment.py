@@ -59,6 +59,7 @@ def test_load_settings_defaults_without_env(tmp_path: Path, monkeypatch: pytest.
         "VOICE_MIC_INDEX",
         "ULTRASONIC_TRIG_PIN",
         "ULTRASONIC_ECHO_PIN",
+        "AUTO_ULTRASONIC",
         "OLED_I2C_ADDRESS",
     ):
         monkeypatch.delenv(key, raising=False)
@@ -90,6 +91,7 @@ def test_load_settings_defaults_without_env(tmp_path: Path, monkeypatch: pytest.
     assert settings.ultrasonic_echo_pin is None
     assert settings.ultrasonic_obstacle_cm == 25.0
     assert settings.ultrasonic_timeout_ms == 25
+    assert settings.auto_ultrasonic is False
     assert settings.oled_i2c_address is None
     assert settings.camera_index == 0
     assert settings.face_recognition_threshold == 0.78
@@ -155,6 +157,7 @@ def test_load_settings_from_env_and_hides_api_key(
         "VOICE_MIC_INDEX",
         "ULTRASONIC_TRIG_PIN",
         "ULTRASONIC_ECHO_PIN",
+        "AUTO_ULTRASONIC",
         "OLED_I2C_ADDRESS",
     ):
         monkeypatch.delenv(key, raising=False)

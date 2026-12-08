@@ -17,7 +17,7 @@ Runs a safe modular loop:
 from __future__ import annotations
 
 import argparse
-from typing import Any, Optional, Sequence
+from typing import Any, Dict, Optional, Sequence
 
 from ai.emma_brain import (
     EmmaBrain,
@@ -77,6 +77,7 @@ class EmmaCommandDispatcher:
         display_controller: Optional[DisplayController] = None,
         emotion: Optional[EmmaEmotion] = None,
         face_engine: Optional[OledFaceEngine] = None,
+        auto_ultrasonic: bool = False,
     ) -> None:
         self.hardware = hardware
         self.servo_controller = servo_controller
@@ -89,6 +90,7 @@ class EmmaCommandDispatcher:
             if face_engine is not None
             else OledFaceEngine(display_controller=display_controller)
         )
+        self.auto_ultrasonic: bool = bool(auto_ultrasonic)
         self._obstacle_blocked: bool = False
         self._obstacle_block_reason: str = ""
 
@@ -152,6 +154,13 @@ class EmmaCommandDispatcher:
         if not self._is_connected() or self.movement_controller is None:
             self._safe_update_display(connection_status="OFFLINE", operating_mode="NO_HW")
             return "Arduino is not connected. Movement commands cannot be executed."
+
+        if (
+            self.auto_ultrasonic
+            and self.sensor_controller is not None
+            and self.sensor_controller.get_sensor_status().get("initialized")
+        ):
+            self.refresh_ultrasonic_safety()
 
         if self._obstacle_blocked:
             self._safe_update_display(operating_mode="OBSTACLE")
@@ -228,10 +237,14 @@ class EmmaCommandDispatcher:
         except (ServoControllerError, ArduinoHardwareError) as exc:
             return f"Could not complete movement: {exc}"
 
-    def _handle_check_distance(self) -> str:
-        """Read HC-SR04 distance without treating invalid readings as clear."""
+    def refresh_ultrasonic_safety(self) -> Dict[str, Any]:
+        """Read HC-SR04 distance, update obstacle block state, emotion, and OLED."""
         if not self._is_connected() or self.sensor_controller is None:
-            return "Arduino or ultrasonic sensor is not connected. I cannot confirm the area is clear."
+            return {
+                "ok": False,
+                "blocked": self._obstacle_blocked,
+                "message": "Arduino or ultrasonic sensor is not connected. I cannot confirm the area is clear.",
+            }
 
         try:
             dist_cm = self.sensor_controller.read_distance()
@@ -262,12 +275,20 @@ class EmmaCommandDispatcher:
                 warning_field=dist_display["warn_field"],
             )
             if self._obstacle_blocked:
-                return f"Warning: {zone['message']}"
-            if obstacle:
-                return f"Obstacle detected at {dist_cm:.1f} centimetres."
-            if zone["zone"] in ("DETECTED", "FAR"):
-                return f"Distance is {dist_cm:.1f} centimetres. {zone['message']}"
-            return f"Distance is {dist_cm:.1f} centimetres. No obstacle within warning range."
+                msg = f"Warning: {zone['message']}"
+            elif obstacle:
+                msg = f"Obstacle detected at {dist_cm:.1f} centimetres."
+            elif zone["zone"] in ("DETECTED", "FAR"):
+                msg = f"Distance is {dist_cm:.1f} centimetres. {zone['message']}"
+            else:
+                msg = f"Distance is {dist_cm:.1f} centimetres. No obstacle within warning range."
+            return {
+                "ok": True,
+                "distance_cm": dist_cm,
+                "blocked": self._obstacle_blocked,
+                "obstacle": obstacle,
+                "message": msg,
+            }
         except (SensorControllerError, ArduinoHardwareError) as exc:
             self._obstacle_blocked = True
             self._obstacle_block_reason = "ultrasonic sensor timeout or error"
@@ -281,10 +302,20 @@ class EmmaCommandDispatcher:
                 operating_mode="SENSOR_ERR",
                 warning_field="SENSOR_ERR",
             )
-            return (
-                f"Ultrasonic reading is invalid or timed out ({exc}). "
-                "I cannot confirm the area is clear."
-            )
+            return {
+                "ok": False,
+                "distance_cm": None,
+                "blocked": True,
+                "obstacle": True,
+                "message": (
+                    f"Ultrasonic reading is invalid or timed out ({exc}). "
+                    "I cannot confirm the area is clear."
+                ),
+            }
+
+    def _handle_check_distance(self) -> str:
+        """Read HC-SR04 distance without treating invalid readings as clear."""
+        return str(self.refresh_ultrasonic_safety()["message"])
 
     def _handle_check_status(self) -> str:
         """Summarize current hardware, servo, and sensor state."""
@@ -329,6 +360,14 @@ class EmmaCommandDispatcher:
             and self.servo_controller.emergency_stopped
         ):
             return f"{greeting_prefix}Emergency stop is active, keeping hands still."
+
+        if (
+            self.auto_ultrasonic
+            and self._is_connected()
+            and self.sensor_controller is not None
+            and self.sensor_controller.get_sensor_status().get("initialized")
+        ):
+            self.refresh_ultrasonic_safety()
 
         if self._obstacle_blocked:
             self._safe_update_display(operating_mode="OBSTACLE")
@@ -432,10 +471,17 @@ class EmmaCommandDispatcher:
 def setup_hardware_dispatcher(
     settings: EmmaSettings,
     enable_hardware: bool = False,
+    auto_ultrasonic: Optional[bool] = None,
 ) -> EmmaCommandDispatcher:
     """Optionally initialize Arduino hardware without moving any servos on startup."""
     if not enable_hardware:
         return EmmaCommandDispatcher()
+
+    auto_sensor_enabled = (
+        bool(auto_ultrasonic)
+        if auto_ultrasonic is not None
+        else bool(getattr(settings, "auto_ultrasonic", False))
+    )
 
     hw = EmmaHardware(settings=settings)
     servo_ctrl = ServoController(hardware=hw, settings=settings)
@@ -449,12 +495,14 @@ def setup_hardware_dispatcher(
         print(f"[Hardware] Connected to Arduino on {settings.arduino_port} (PING -> PONG).")
     except ArduinoHardwareError as exc:
         print(f"[Hardware Warning] Could not connect to Arduino: {exc}")
+        hw.disconnect()
         return EmmaCommandDispatcher(
             hardware=hw,
             servo_controller=servo_ctrl,
             movement_controller=mover,
             sensor_controller=sensor,
             display_controller=display,
+            auto_ultrasonic=auto_sensor_enabled,
         )
 
     joint_configs = build_joint_servo_configs(settings)
@@ -491,13 +539,17 @@ def setup_hardware_dispatcher(
     except (DisplayControllerError, ArduinoHardwareError) as exc:
         print(f"[Hardware Warning] OLED initialization skipped: {exc}")
 
-    return EmmaCommandDispatcher(
+    dispatcher = EmmaCommandDispatcher(
         hardware=hw,
         servo_controller=servo_ctrl,
         movement_controller=mover,
         sensor_controller=sensor,
         display_controller=display,
+        auto_ultrasonic=auto_sensor_enabled,
     )
+    if auto_sensor_enabled and sensor.get_sensor_status().get("initialized"):
+        dispatcher.refresh_ultrasonic_safety()
+    return dispatcher
 
 
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
@@ -528,6 +580,11 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         "--gesture-vision",
         action="store_true",
         help="Opt-in to run live camera hand-wave detection so EMMA waves back and says hello.",
+    )
+    parser.add_argument(
+        "--auto-sensor",
+        action="store_true",
+        help="Automatically refresh ultrasonic distance and OLED safety status between turns and before movements.",
     )
     parser.add_argument(
         "--check",
@@ -636,10 +693,17 @@ def run_conversation_loop(
     )
 
     while True:
+        if (
+            active_dispatcher.auto_ultrasonic
+            and active_dispatcher.sensor_controller is not None
+            and active_dispatcher.sensor_controller.get_sensor_status().get("initialized")
+        ):
+            active_dispatcher.refresh_ultrasonic_safety()
+
         if not (
             active_dispatcher.servo_controller is not None
             and active_dispatcher.servo_controller.emergency_stopped
-        ):
+        ) and not active_dispatcher.face_engine.get_snapshot().safety_override:
             active_dispatcher._safe_update_display(operating_mode="LISTENING")
         try:
             user_text = voice.listen(mode=mode)
@@ -718,6 +782,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     dispatcher = setup_hardware_dispatcher(
         settings=settings,
         enable_hardware=args.enable_hardware,
+        auto_ultrasonic=(True if args.auto_sensor else None),
     )
 
     if args.gesture_vision:

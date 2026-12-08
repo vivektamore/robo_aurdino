@@ -117,6 +117,7 @@ class EmmaSettings:
     ultrasonic_echo_pin: Optional[int] = None
     ultrasonic_obstacle_cm: float = 25.0
     ultrasonic_timeout_ms: int = 25
+    auto_ultrasonic: bool = False
     oled_i2c_address: Optional[str] = None
     camera_index: int = 0
     face_recognition_threshold: float = 0.78
@@ -262,6 +263,7 @@ def load_settings(env_path: Optional[Path] = None) -> EmmaSettings:
         ultrasonic_timeout_ms=max(
             5, min(100, _parse_int(os.getenv("ULTRASONIC_TIMEOUT_MS"), 25))
         ),
+        auto_ultrasonic=_parse_bool(os.getenv("AUTO_ULTRASONIC"), False),
         oled_i2c_address=oled_i2c_address,
         camera_index=max(0, _parse_int(os.getenv("CAMERA_INDEX"), 0)),
         face_recognition_threshold=_parse_float(

@@ -304,3 +304,41 @@ def test_conversation_loop_updates_oled_expressions_automatically() -> None:
     assert "DISPLAY_FACE HAPPY" in face_cmds
     assert "DISPLAY_FACE CURIOUS" in face_cmds
     assert "DISPLAY_FACE SLEEP" in face_cmds
+
+
+def test_auto_ultrasonic_refreshes_oled_and_blocks_movements_automatically() -> None:
+    port = FakePhase9SerialPort(distance_reply=b"OK:DISTANCE:6.5\n")
+    dispatcher, _ = _make_3servo_setup(port=port)
+    display = DisplayController(
+        hardware=dispatcher.hardware,
+        settings=EmmaSettings(oled_i2c_address="0x3C"),
+    )
+    initialize_display(display)
+    dispatcher.display_controller = display
+    dispatcher.face_engine.display_controller = display
+    dispatcher.auto_ultrasonic = True
+
+    # Moving left hand while auto_ultrasonic=True checks READ_DISTANCE automatically -> blocked at 6.5 cm!
+    cmd_start = len(port.sent_commands)
+    reply_blocked = dispatcher.handle_user_input("wave left hand")
+    assert reply_blocked is not None and "blocked" in reply_blocked.lower()
+    assert "READ_DISTANCE" in port.sent_commands[cmd_start:]
+    assert not any(c.startswith("SERVO_MOVE") for c in port.sent_commands[cmd_start:])
+    assert display.get_display_status()["face_expression"] == "ALERT"
+    assert display.get_display_status()["fields"]["DIST"] == "6.5 cm"
+    assert display.get_display_status()["fields"]["WARN"] == "CRITICAL"
+
+    # Once path clears -> loop/move refreshes READ_DISTANCE automatically -> OLED returns NORMAL & servo moves!
+    port.distance_reply = b"OK:DISTANCE:55.0\n"
+    brain = FakeBrainForIntegration()
+    voice = FakeVoiceForIntegration(["wave left hand", "stop Emma"])
+    code = emma_main.run_conversation_loop(
+        brain=brain,  # type: ignore[arg-type]
+        voice=voice,  # type: ignore[arg-type]
+        mode="text",
+        dispatcher=dispatcher,
+    )
+    assert code == 0
+    assert any("Moved left hand to 125 degrees" in msg for msg in voice.spoken)
+    assert display.get_display_status()["fields"]["DIST"] == "55.0 cm"
+    assert display.get_display_status()["fields"]["WARN"] == "CLEAR"
