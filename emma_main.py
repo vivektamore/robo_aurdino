@@ -593,7 +593,12 @@ def setup_hardware_dispatcher(
 
     try:
         hw.connect()
-        hw.ping()
+        try:
+            hw.ping()
+        except ArduinoHardwareError:
+            # Some CH340 clones take slightly >2s after DTR reset; retry PING once cleanly.
+            time.sleep(0.8)
+            hw.ping()
         print(f"[Hardware] Connected to Arduino on {settings.arduino_port} (PING -> PONG).")
     except ArduinoHardwareError as exc:
         print(f"[Hardware Warning] Could not connect to Arduino: {exc}")

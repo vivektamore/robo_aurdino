@@ -186,7 +186,8 @@ _INTENT_PATTERNS = (
     (
         "CHECK_CAMERA",
         (
-            r"^(?:who\s+am\s+i|who\s+is\s+(?:here|there|in\s+front(?:\s+of\s+you)?))$",
+            r"^(?:who\s+am\s+i|who\s+i\s+am|who\s+is\s+(?:here|there|in\s+front(?:\s+of\s+you)?)|whos\s+(?:here|there))$",
+            r"^(?:do\s+you\s+know\s+me|what\s+is\s+my\s+name|whats\s+my\s+name|tell\s+(?:me\s+)?my\s+name)$",
             r"^(?:recognize|identify)\s+(?:me|my\s+face|face|who\s+i\s+am)$",
             r"^(?:check|scan)\s+(?:the\s+)?(?:camera|my\s+face|face)$",
             r"^(?:can\s+you\s+)?see\s+me$",

@@ -348,9 +348,13 @@ def test_face_comeback_greeting_camera_check_and_registration_flow() -> None:
     from gestures.emma_gestures import extract_registration_name, recognize_voice_intent
 
     i_who = recognize_voice_intent("Who am I")
+    i_who2 = recognize_voice_intent("Who i am ?")
+    i_name = recognize_voice_intent("what is my name")
     i_cam = recognize_voice_intent("check camera")
     i_reg = recognize_voice_intent("register my face")
     assert i_who is not None and i_who.intent == "CHECK_CAMERA"
+    assert i_who2 is not None and i_who2.intent == "CHECK_CAMERA"
+    assert i_name is not None and i_name.intent == "CHECK_CAMERA"
     assert i_cam is not None and i_cam.intent == "CHECK_CAMERA"
     assert i_reg is not None and i_reg.intent == "REGISTER_FACE"
     assert extract_registration_name("register face Alice") == "Alice"
