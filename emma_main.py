@@ -189,7 +189,7 @@ class EmmaCommandDispatcher:
             try:
                 EmmaVision(
                     camera_index=self.camera_index,
-                    enable_face_recognition=True,
+                    enable_recognition=True,
                 ).run()
                 return "Closed the camera preview window."
             except EmmaVisionError as exc:

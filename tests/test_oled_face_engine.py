@@ -411,6 +411,25 @@ def test_face_comeback_greeting_camera_check_and_registration_flow() -> None:
     who_reply = dispatcher.handle_user_input("Who am I?")
     assert who_reply == "Hi Bob! I can see you."
 
+    # Open camera command uses valid EmmaVision(enable_recognition=True) constructor
+    opened_args: List[dict[str, Any]] = []
+
+    class FakeVisionWindow:
+        def __init__(self, **kwargs: Any) -> None:
+            opened_args.append(kwargs)
+
+        def run(self) -> int:
+            return 1
+
+    orig_emma_vision = emma_main.EmmaVision
+    emma_main.EmmaVision = FakeVisionWindow  # type: ignore[misc]
+    try:
+        cam_reply = dispatcher.handle_user_input("open camera")
+    finally:
+        emma_main.EmmaVision = orig_emma_vision  # type: ignore[misc]
+    assert cam_reply == "Closed the camera preview window."
+    assert opened_args and opened_args[0].get("enable_recognition") is True
+
     # Interactive registration where user enters any name dynamically + gives consent
     reg_calls: List[dict[str, Any]] = []
 
