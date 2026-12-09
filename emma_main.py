@@ -186,14 +186,7 @@ class EmmaCommandDispatcher:
             return "I checked the camera, but I do not see anyone in front of me right now."
 
         if intent_name == "OPEN_CAMERA":
-            try:
-                EmmaVision(
-                    camera_index=self.camera_index,
-                    enable_recognition=True,
-                ).run()
-                return "Closed the camera preview window."
-            except EmmaVisionError as exc:
-                return f"Could not open the camera window: {exc}"
+            return self.open_camera_with_greetings(speak_fn=None)
 
         if intent_name == "REGISTER_FACE":
             return (
@@ -581,6 +574,41 @@ class EmmaCommandDispatcher:
                 "error": str(exc),
             }
 
+    def open_camera_with_greetings(
+        self,
+        speak_fn: Optional[Callable[[str], Any]] = None,
+        brain: Optional[EmmaBrain] = None,
+    ) -> str:
+        """Open live camera window and speak + greet registered faces seen on screen."""
+        def _on_faces(
+            recognized_names: List[str],
+            unknown_count: int,
+            x_ratio: Optional[float],
+        ) -> None:
+            greeting = self.greet_recognized_faces(
+                recognized_names=recognized_names,
+                unknown_count=unknown_count,
+                allow_head_greeting=True,
+                primary_face_x_ratio=x_ratio,
+                force_greet=False,
+            )
+            if recognized_names and brain is not None:
+                set_user = getattr(brain, "set_active_user", None)
+                if callable(set_user):
+                    set_user(recognized_names[0])
+            if greeting and callable(speak_fn):
+                speak_fn(greeting)
+
+        try:
+            EmmaVision(
+                camera_index=self.camera_index,
+                enable_recognition=True,
+                on_faces_detected=_on_faces,
+            ).run()
+            return "Closed the camera preview window."
+        except EmmaVisionError as exc:
+            return f"Could not open the camera window: {exc}"
+
     def handle_user_input(self, user_text: str) -> Optional[str]:
         """Return a handled hardware/status response, or None for normal AI chat."""
         intent = recognize_voice_intent(user_text)
@@ -945,7 +973,7 @@ def run_conversation_loop(
             voice.speak("Goodbye! Shutting down conversation mode.")
             return 0
 
-        # Check interactive face registration before standard intent dispatch
+        # Check interactive face registration or live camera greeting preview
         parsed_intent = recognize_voice_intent(user_text)
         if parsed_intent is not None and parsed_intent.intent == "REGISTER_FACE":
             _handle_register_face_flow(
@@ -954,6 +982,20 @@ def run_conversation_loop(
                 mode=mode,
                 dispatcher=active_dispatcher,
                 user_text=user_text,
+            )
+            continue
+
+        if parsed_intent is not None and parsed_intent.intent == "OPEN_CAMERA":
+            active_dispatcher.face_engine.set_voice_state(
+                "LISTENING", emotion=active_dispatcher.emotion.current_emotion
+            )
+            cam_msg = active_dispatcher.open_camera_with_greetings(
+                speak_fn=voice.speak,
+                brain=brain,
+            )
+            voice.speak(cam_msg)
+            active_dispatcher.face_engine.set_voice_state(
+                "WAITING", emotion=active_dispatcher.emotion.current_emotion
             )
             continue
 

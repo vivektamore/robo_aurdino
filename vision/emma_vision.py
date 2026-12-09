@@ -11,7 +11,7 @@ hardware modules. Integrates local face recognition using `vision.face_recogniti
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, List, Optional, Sequence, Tuple
+from typing import Any, Callable, List, Optional, Sequence, Tuple
 
 import cv2
 
@@ -227,6 +227,7 @@ class EmmaVision:
         cascade_path: Optional[Path] = None,
         recognizer: Optional[FaceRecognizer] = None,
         enable_recognition: bool = True,
+        on_faces_detected: Optional[Callable[[List[str], int, Optional[float]], None]] = None,
     ) -> None:
         self.settings = settings if settings is not None else load_settings()
         self.camera_index = (
@@ -236,6 +237,10 @@ class EmmaVision:
         self.cascade_path = cascade_path
         self._capture: Optional[Any] = None
         self._face_detector: Optional[Any] = None
+        self._on_faces_detected = on_faces_detected
+        self._last_recognized_names: List[str] = []
+        self._last_unknown_count: int = 0
+        self._last_primary_x_ratio: Optional[float] = None
         self._recognizer: Optional[FaceRecognizer] = (
             recognizer
             if recognizer is not None
@@ -271,21 +276,50 @@ class EmmaVision:
         faces = detect_faces(frame, self._face_detector)
 
         labels: Optional[List[str]] = None
+        recognized_names: List[str] = []
+        unknown_count = 0
         if self._recognizer is not None and faces:
             matches = self._recognizer.recognize_faces_in_frame(frame, faces)
-            labels = [
-                f"{match['name']} ({float(match['confidence']):.2f})"
-                for match in matches
-            ]
+            labels = []
+            for match in matches:
+                name = str(match.get("name", "Unknown"))
+                conf = float(match.get("confidence", 0.0))
+                labels.append(f"{name} ({conf:.2f})")
+                if match.get("matched") and name != "Unknown":
+                    recognized_names.append(name)
+                else:
+                    unknown_count += 1
+        elif faces:
+            unknown_count = len(faces)
+
+        img_w = int(frame.shape[1]) if hasattr(frame, "shape") and len(frame.shape) >= 2 else 0
+        if faces and img_w > 0:
+            px, _py, pw, _ph = faces[0]
+            self._last_primary_x_ratio = (float(px) + float(pw) / 2.0) / float(img_w)
+        else:
+            self._last_primary_x_ratio = None
+        self._last_recognized_names = recognized_names
+        self._last_unknown_count = unknown_count
 
         annotated = annotate_frame(frame, faces, labels=labels)
         return annotated, faces
 
-    def run(self, max_frames: Optional[int] = None) -> int:
+    def run(
+        self,
+        max_frames: Optional[int] = None,
+        on_faces_detected: Optional[Callable[[List[str], int, Optional[float]], None]] = None,
+    ) -> int:
         """Run the single live camera capture loop until 'Q' is pressed."""
+        callback = on_faces_detected if on_faces_detected is not None else self._on_faces_detected
         frame_count = 0
         try:
             capture = self.start_camera()
+            try:
+                cv2.namedWindow(self.window_name)
+                cv2.setWindowProperty(self.window_name, cv2.WND_PROP_TOPMOST, 1)
+            except Exception:
+                pass
+
             while True:
                 if max_frames is not None and frame_count >= max_frames:
                     break
@@ -300,6 +334,16 @@ class EmmaVision:
                 annotated, _ = self.process_frame(frame)
                 cv2.imshow(self.window_name, annotated)
                 frame_count += 1
+
+                if callable(callback):
+                    try:
+                        callback(
+                            list(self._last_recognized_names),
+                            self._last_unknown_count,
+                            self._last_primary_x_ratio,
+                        )
+                    except Exception:
+                        pass
 
                 key = cv2.waitKey(1) & 0xFF
                 if key in (ord("q"), ord("Q")):

@@ -412,23 +412,38 @@ def test_face_comeback_greeting_camera_check_and_registration_flow() -> None:
     assert who_reply == "Hi Bob! I can see you."
 
     # Open camera command uses valid EmmaVision(enable_recognition=True) constructor
+    # and speaks + updates OLED HAPPY when a registered face appears on screen
     opened_args: List[dict[str, Any]] = []
+    spoken_msgs: List[str] = []
 
     class FakeVisionWindow:
         def __init__(self, **kwargs: Any) -> None:
             opened_args.append(kwargs)
 
         def run(self) -> int:
-            return 1
+            cb = opened_args[-1].get("on_faces_detected")
+            assert callable(cb)
+            # 1) Unknown face on screen -> silent, curious
+            cb([], 1, 0.5)
+            # 2) Registered face on screen -> speaks greeting + HAPPY OLED
+            cb(["Guest Three"], 0, 0.25)
+            # 3) Staying on screen -> does NOT repeat greeting every frame
+            cb(["Guest Three"], 0, 0.25)
+            return 3
 
     orig_emma_vision = emma_main.EmmaVision
     emma_main.EmmaVision = FakeVisionWindow  # type: ignore[misc]
     try:
-        cam_reply = dispatcher.handle_user_input("open camera")
+        cam_reply = dispatcher.open_camera_with_greetings(
+            speak_fn=spoken_msgs.append,
+            brain=FakeBrainForIntegration(),  # type: ignore[arg-type]
+        )
     finally:
         emma_main.EmmaVision = orig_emma_vision  # type: ignore[misc]
     assert cam_reply == "Closed the camera preview window."
     assert opened_args and opened_args[0].get("enable_recognition") is True
+    assert spoken_msgs == ["Hi Guest Three! Welcome back!"]
+    assert display.get_display_status()["face_expression"] == "HAPPY"
 
     # Interactive registration where user enters any name dynamically + gives consent
     reg_calls: List[dict[str, Any]] = []
