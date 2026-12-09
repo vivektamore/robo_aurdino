@@ -549,12 +549,17 @@ def test_hands_up_and_shoot_bullet_crack_gag_with_fallback(
     monkeypatch.setattr(emma_main, "play_sound_effect", lambda _eff: True)
 
     # Intent separation check
-    assert recognize_voice_intent("hands up").intent == "HANDS_UP"
-    assert recognize_voice_intent("dono hath upar karo").intent == "HANDS_UP"
-    assert recognize_voice_intent("bang").intent == "SHOOT_GAG"
-    assert recognize_voice_intent("pew pew").intent == "SHOOT_GAG"
-    assert recognize_voice_intent("wave both hands").intent == "WAVE_BOTH_HANDS"
-    assert recognize_voice_intent("freeze").intent == "STOP"
+    def _intent(phrase: str) -> str:
+        parsed = recognize_voice_intent(phrase)
+        assert parsed is not None
+        return parsed.intent
+
+    assert _intent("hands up") == "HANDS_UP"
+    assert _intent("dono hath upar karo") == "HANDS_UP"
+    assert _intent("bang") == "SHOOT_GAG"
+    assert _intent("pew pew") == "SHOOT_GAG"
+    assert _intent("wave both hands") == "WAVE_BOTH_HANDS"
+    assert _intent("freeze") == "STOP"
 
     port = FakePhase9SerialPort()
     dispatcher, _ = _make_3servo_setup(port=port)

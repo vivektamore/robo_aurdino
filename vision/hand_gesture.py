@@ -108,7 +108,8 @@ class HandWaveDetector:
         self._prev_gray = blurred
 
         _, thresh = cv2.threshold(delta, 25, 255, cv2.THRESH_BINARY)
-        dilated = cv2.dilate(thresh, None, iterations=2)
+        kernel = np.ones((3, 3), dtype=np.uint8)
+        dilated = cv2.dilate(thresh, kernel, iterations=2)
         contours, _ = cv2.findContours(
             dilated, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
         )
@@ -246,7 +247,8 @@ class ShootGestureDetector:
         delta = cv2.absdiff(self._prev_gray, blurred)
         self._prev_gray = blurred
         _, thresh = cv2.threshold(delta, 25, 255, cv2.THRESH_BINARY)
-        dilated = cv2.dilate(thresh, None, iterations=2)
+        kernel = np.ones((3, 3), dtype=np.uint8)
+        dilated = cv2.dilate(thresh, kernel, iterations=2)
         contours, _ = cv2.findContours(dilated, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
 
         min_area = max(80, int(frame_area * self.min_area_ratio))
@@ -448,12 +450,15 @@ def run_gesture_vision_loop(
             elif shoot_result.detected:
                 perform_gag = getattr(dispatcher, "perform_hands_up_gag", None)
                 banner = "BANG! -> BULLET & CRACK GAG!"
-                if callable(perform_gag):
-                    reply = perform_gag(
-                        include_hands_up=False,
-                        speak_fn=voice.speak if voice is not None else None,
+                if perform_gag is not None and callable(perform_gag):
+                    reply = str(
+                        perform_gag(
+                            include_hands_up=False,
+                            speak_fn=voice.speak if voice is not None else None,
+                        )
+                        or ""
                     )
-                    if voice is not None and isinstance(reply, str) and reply:
+                    if voice is not None and reply:
                         voice.speak(reply)
                 for _ in range(3):
                     capture.read()

@@ -56,6 +56,11 @@ from hardware.servo_controller import (
     ServoEmergencyStopError,
     ServoTimeoutError,
 )
+from games.emma_games import (
+    play_reflex_duel,
+    play_stone_paper_scissors,
+    play_trivia_quiz,
+)
 from memory.emma_memory import EmmaMemory
 from vision.emma_vision import EmmaVision, EmmaVisionError, load_face_detector
 from vision.face_detection import recognize_single_snapshot
@@ -212,6 +217,12 @@ class EmmaCommandDispatcher:
 
         if intent_name == "SHOOT_GAG":
             return self.perform_hands_up_gag(include_hands_up=False, speak_fn=None)
+
+        if intent_name in ("PLAY_RPS", "PLAY_REFLEX", "PLAY_QUIZ", "PLAY_GAME"):
+            return (
+                "Say play stone paper scissors, play reflex game, or play quiz inside "
+                "interactive mode to start playing!"
+            )
 
         if intent_name == "REGISTER_FACE":
             return (
@@ -1472,6 +1483,65 @@ def run_conversation_loop(
                 speak_fn=voice.speak,
             )
             voice.speak(gag_msg)
+            active_dispatcher.face_engine.set_voice_state(
+                "WAITING", emotion=active_dispatcher.emotion.current_emotion
+            )
+            continue
+
+        if parsed_intent is not None and parsed_intent.intent in (
+            "PLAY_RPS",
+            "PLAY_REFLEX",
+            "PLAY_QUIZ",
+            "PLAY_GAME",
+        ):
+            chosen_game = parsed_intent.intent
+            if chosen_game == "PLAY_GAME":
+                voice.speak(
+                    "Sure! What game should we play: Stone Paper Scissors, Reflex Duel, or Quiz?"
+                )
+                reply_choice = _listen_once_with_fallback(voice, mode)
+                picked_intent = recognize_voice_intent(reply_choice or "")
+                if picked_intent is not None and picked_intent.intent in (
+                    "PLAY_RPS",
+                    "PLAY_REFLEX",
+                    "PLAY_QUIZ",
+                ):
+                    chosen_game = picked_intent.intent
+                else:
+                    lowered_choice = (reply_choice or "").lower()
+                    if any(w in lowered_choice for w in ("stone", "rock", "paper", "scissor", "rps")):
+                        chosen_game = "PLAY_RPS"
+                    elif any(w in lowered_choice for w in ("reflex", "quick", "speed")):
+                        chosen_game = "PLAY_REFLEX"
+                    elif any(w in lowered_choice for w in ("quiz", "trivia")):
+                        chosen_game = "PLAY_QUIZ"
+                    else:
+                        voice.speak("Okay, just say play stone paper scissors whenever you are ready!")
+                        continue
+
+            if chosen_game == "PLAY_RPS":
+                play_stone_paper_scissors(
+                    voice=voice,
+                    dispatcher=active_dispatcher,
+                    mode=mode,
+                )
+            elif chosen_game == "PLAY_REFLEX":
+                play_reflex_duel(
+                    voice=voice,
+                    dispatcher=active_dispatcher,
+                )
+            elif chosen_game == "PLAY_QUIZ":
+                active_name = getattr(brain, "_active_user_name", None) or (
+                    active_dispatcher.last_recognized_names[0]
+                    if active_dispatcher.last_recognized_names
+                    else None
+                )
+                play_trivia_quiz(
+                    voice=voice,
+                    dispatcher=active_dispatcher,
+                    mode=mode,
+                    active_user_name=active_name,
+                )
             active_dispatcher.face_engine.set_voice_state(
                 "WAITING", emotion=active_dispatcher.emotion.current_emotion
             )

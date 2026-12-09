@@ -34,6 +34,10 @@ ALLOWED_VOICE_INTENTS = frozenset(
         "MORNING_ROUTINE",
         "HANDS_UP",
         "SHOOT_GAG",
+        "PLAY_RPS",
+        "PLAY_REFLEX",
+        "PLAY_QUIZ",
+        "PLAY_GAME",
     }
 )
 
@@ -254,6 +258,33 @@ _INTENT_PATTERNS = (
         "SHOOT_GAG",
         (
             r"^(?:bang(?:\s+bang)?|pew(?:\s+pew)?|shoot(?:\s+emma|\s+me)?|fire|dishoom|goli\s+maro)$",
+        ),
+    ),
+    (
+        "PLAY_RPS",
+        (
+            r"^(?:lets?\s+play\s+|play\s+)?(?:stone|rock)\s+paper\s+scissors?(?:\s+with\s+me)?$",
+            r"^(?:play\s+)?rps$",
+            r"^(?:patthar|pathar)\s+(?:kagaz|kaagaz)\s+(?:kainchi|kaichi)$",
+        ),
+    ),
+    (
+        "PLAY_REFLEX",
+        (
+            r"^(?:lets?\s+play\s+|play\s+)?(?:the\s+)?(?:reflex(?:\s+duel|\s+game)?|quick\s+draw(?:\s+game)?|speed\s+game)$",
+        ),
+    ),
+    (
+        "PLAY_QUIZ",
+        (
+            r"^(?:lets?\s+play\s+|play\s+)?(?:a\s+|the\s+)?(?:trivia\s+quiz|quiz(?:\s+game)?|trivia(?:\s+game)?)$",
+            r"^ask\s+me\s+(?:a\s+)?(?:quiz|trivia)(?:\s+questions?)?$",
+        ),
+    ),
+    (
+        "PLAY_GAME",
+        (
+            r"^(?:lets?\s+play(?:\s+a\s+game)?|play\s+a\s+game|play\s+game|game\s+khelte\s+hain)$",
         ),
     ),
 )
