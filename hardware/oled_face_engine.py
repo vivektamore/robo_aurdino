@@ -35,12 +35,18 @@ VOICE_STATE_TO_EXPRESSION: Dict[str, str] = {
     "HANDS_UP": "HANDS_UP",
     "BULLET": "BULLET",
     "CRACK": "CRACK",
+    "RPS_ROCK": "RPS_ROCK",
+    "RPS_PAPER": "RPS_PAPER",
+    "RPS_SCISSORS": "RPS_SCISSORS",
 }
 
 LEGACY_EXPR_FALLBACK: Dict[str, str] = {
     "HANDS_UP": "ALERT",
     "BULLET": "ALERT",
     "CRACK": "CONFUSED",
+    "RPS_ROCK": "CURIOUS",
+    "RPS_PAPER": "HAPPY",
+    "RPS_SCISSORS": "CURIOUS",
 }
 
 

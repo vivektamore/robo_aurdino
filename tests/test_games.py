@@ -53,9 +53,9 @@ def test_stone_paper_scissors_full_match_with_servos_and_oled(
     display = dispatcher.display_controller
     assert display is not None
 
-    # Player chooses stone, paper -> EMMA chooses scissors, stone -> Player wins 2-0
-    voice = FakeVoiceForIntegration(["stone", "paper"])
-    emma_picks = iter(["scissors", "stone"])
+    # Round 1: stone vs scissors (Player 1-0); Round 2: stone vs paper (1-1); Round 3: paper vs stone (Player 2-1)
+    voice = FakeVoiceForIntegration(["stone", "stone", "paper"])
+    emma_picks = iter(["scissors", "paper", "stone"])
 
     result = play_stone_paper_scissors(
         voice=voice,
@@ -65,9 +65,13 @@ def test_stone_paper_scissors_full_match_with_servos_and_oled(
         choice_fn=lambda _choices: next(emma_picks),
         sleep_fn=lambda _d: None,
     )
-    assert "you won 2 to 0" in result.lower()
+    assert "you won 2 to 1" in result.lower()
     assert any("SERVO_MOVE LEFT_HAND 125" in c for c in port.sent_commands)
+    assert any(c == "DISPLAY_FACE RPS_ROCK" for c in port.sent_commands)
+    assert any(c == "DISPLAY_FACE RPS_PAPER" for c in port.sent_commands)
+    assert any(c == "DISPLAY_FACE RPS_SCISSORS" for c in port.sent_commands)
     assert any(c == "DISPLAY_FIELD MODE RPS_SCIS" for c in port.sent_commands)
+    assert any(c == "DISPLAY_FIELD MODE RPS_PAPER" for c in port.sent_commands)
     assert any(c == "DISPLAY_FIELD MODE RPS_STONE" for c in port.sent_commands)
 
 

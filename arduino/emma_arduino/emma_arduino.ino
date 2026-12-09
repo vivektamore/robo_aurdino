@@ -56,7 +56,10 @@ enum FaceExpr : uint8_t {
   FACE_SLEEP = 7,
   FACE_HANDS_UP = 8,
   FACE_BULLET = 9,
-  FACE_CRACK = 10
+  FACE_CRACK = 10,
+  FACE_RPS_ROCK = 11,
+  FACE_RPS_PAPER = 12,
+  FACE_RPS_SCISSORS = 13
 };
 
 // Compact 5x7 ASCII font (0x20..0x7E) stored in Flash (PROGMEM) so OLED text uses 0 bytes SRAM.
@@ -480,11 +483,23 @@ bool renderSingleEyePixel(int16_t x, int16_t y, bool isLeft) {
     }
 
     case FACE_HANDS_UP: {
-      if (!isInsideRoundedBox(dx, dy, 15, 14, 6)) {
+      // Surprised / squinted eyes positioned high so raised hands sit underneath (EMO style)
+      int16_t hdx = x - (isLeft ? 40 : 88) - (faceGazeX / 2);
+      int16_t hdy = y - 12;
+      if (!isInsideRoundedBox(hdx, hdy, 15, 7, 3)) {
         return false;
       }
-      int16_t pdx = dx - (faceGazeX / 2);
-      return (pdx * pdx + dy * dy) > 12;
+      int16_t slant = isLeft ? (hdx / 5) : -(hdx / 5);
+      return hdy >= (-4 + slant);
+    }
+
+    case FACE_RPS_ROCK:
+    case FACE_RPS_PAPER:
+    case FACE_RPS_SCISSORS: {
+      // Focused half-lidded upper eyes above the RPS hand icon at bottom (EMO style)
+      int16_t rdx = x - (isLeft ? 40 : 88) - (faceGazeX / 2);
+      int16_t rdy = y - 12;
+      return isInsideRoundedBox(rdx, rdy, 16, 6, 4) && rdy >= -3;
     }
 
     case FACE_BULLET: {
@@ -514,24 +529,83 @@ bool renderSingleEyePixel(int16_t x, int16_t y, bool isLeft) {
   }
 }
 
-bool renderFullFaceEffectPixel(int16_t x, int16_t y) {
-  if (currentFaceExpr == FACE_HANDS_UP) {
-    // Miniature raised pixel hands (\o/) on left & right sides
-    int16_t bounce = (animStep & 1) ? -2 : 0;
-    int16_t hy = y - bounce;
-    int16_t hdx = (x < 64) ? (x - 9) : (x - 118);
-    int16_t adx = (hdx < 0) ? -hdx : hdx;
-    if (adx <= 5 && hy >= 12 && hy <= 38) {
-      if (hy >= 27) {
-        return adx <= 2; // wrist / forearm
+bool isBoxBorder(int16_t dx, int16_t dy, int16_t hw, int16_t hh, int16_t r) {
+  return isInsideRoundedBox(dx, dy, hw, hh, r) &&
+         !isInsideRoundedBox(dx, dy, hw - 1, hh - 1, (r > 1) ? (r - 1) : 0);
+}
+
+bool drawCuteHandShape(int16_t x, int16_t y, int16_t cx, int16_t baseY, uint8_t kind) {
+  int16_t dx = x - cx;
+  int16_t dy = y - baseY;
+
+  if (kind == 0) {
+    // HANDS_UP / PAPER open hand: outlined palm + thumb + upright oval fingers
+    if (isBoxBorder(dx, dy - 7, 7, 5, 2)) {
+      return true; // palm
+    }
+    // Thumb on inner side
+    if (isBoxBorder(dx + 8, dy - 5, 2, 4, 1)) {
+      return true;
+    }
+    // Three/four raised oval fingers above palm
+    for (int8_t f = -1; f <= 1; f++) {
+      int16_t fx = dx - (f * 4);
+      if (isBoxBorder(fx, dy + 2, 2, 4, 1)) {
+        return true;
       }
-      if (hy >= 20) {
-        return adx <= 5; // palm
-      }
-      // Three tiny raised fingers
-      return (adx == 0 || adx == 3 || adx == 5);
     }
     return false;
+  }
+
+  if (kind == 1) {
+    // STONE / ROCK closed fist outline with folded knuckles
+    if (isBoxBorder(dx, dy - 3, 9, 7, 3)) {
+      return true;
+    }
+    // Horizontal knuckle ridge & curled thumb line inside fist
+    if (dy == -4 && dx >= -7 && dx <= 7) {
+      return true;
+    }
+    if (isBoxBorder(dx + 5, dy - 1, 3, 2, 1)) {
+      return true;
+    }
+    return false;
+  }
+
+  // SCISSORS / PEACE V-sign: compact fist base + 2 tall oval fingers (Image 2 style)
+  if (isBoxBorder(dx, dy - 5, 7, 5, 2)) {
+    return true;
+  }
+  // Curled thumb across palm
+  if (isBoxBorder(dx + 3, dy - 3, 3, 2, 1)) {
+    return true;
+  }
+  // Two tall oval scissor fingers tilted slightly apart
+  if (isBoxBorder(dx + 3, dy + 4, 2, 5, 1)) {
+    return true;
+  }
+  if (isBoxBorder(dx - 3, dy + 4, 2, 5, 1)) {
+    return true;
+  }
+  return false;
+}
+
+bool renderFullFaceEffectPixel(int16_t x, int16_t y) {
+  if (currentFaceExpr == FACE_HANDS_UP) {
+    // Two cute outlined EMO hands positioned below left & right eyes (y ~ 22..45)
+    int16_t bounce = (animStep & 1) ? -1 : 0;
+    return drawCuteHandShape(x, y, 39, 32 + bounce, 0) ||
+           drawCuteHandShape(x, y, 89, 32 + bounce, 0);
+  }
+
+  if (currentFaceExpr == FACE_RPS_ROCK ||
+      currentFaceExpr == FACE_RPS_PAPER ||
+      currentFaceExpr == FACE_RPS_SCISSORS) {
+    int16_t bounce = (animStep & 1) ? -2 : 0;
+    uint8_t kind = (currentFaceExpr == FACE_RPS_ROCK)
+                       ? 1
+                       : ((currentFaceExpr == FACE_RPS_PAPER) ? 0 : 2);
+    return drawCuteHandShape(x, y, 64, 33 + bounce, kind);
   }
 
   if (currentFaceExpr == FACE_BULLET) {
@@ -603,7 +677,10 @@ void drawOledFacePages() {
   }
   bool hasFullOverlay = (currentFaceExpr == FACE_HANDS_UP ||
                          currentFaceExpr == FACE_BULLET ||
-                         currentFaceExpr == FACE_CRACK);
+                         currentFaceExpr == FACE_CRACK ||
+                         currentFaceExpr == FACE_RPS_ROCK ||
+                         currentFaceExpr == FACE_RPS_PAPER ||
+                         currentFaceExpr == FACE_RPS_SCISSORS);
   for (uint8_t page = 0; page < OLED_FACE_PAGES; page++) {
     if (!oledSetPageCursor(page, 0)) {
       return;
@@ -628,9 +705,7 @@ void drawOledFacePages() {
                 px = renderSingleEyePixel((int16_t)x, (int16_t)y, false);
               }
               if (hasFullOverlay && renderFullFaceEffectPixel((int16_t)x, (int16_t)y)) {
-                px = (currentFaceExpr == FACE_BULLET || currentFaceExpr == FACE_HANDS_UP)
-                         ? true
-                         : !px;
+                px = (currentFaceExpr == FACE_CRACK) ? !px : true;
               }
               if (px) {
                 slice |= (uint8_t)(1U << bit);
@@ -1229,6 +1304,12 @@ void handleDisplayFace(char *args) {
     nextExpr = FACE_BULLET;
   } else if (strcmp_P(exprTok, PSTR("CRACK")) == 0) {
     nextExpr = FACE_CRACK;
+  } else if (strcmp_P(exprTok, PSTR("RPS_ROCK")) == 0) {
+    nextExpr = FACE_RPS_ROCK;
+  } else if (strcmp_P(exprTok, PSTR("RPS_PAPER")) == 0) {
+    nextExpr = FACE_RPS_PAPER;
+  } else if (strcmp_P(exprTok, PSTR("RPS_SCISSORS")) == 0) {
+    nextExpr = FACE_RPS_SCISSORS;
   } else {
     Serial.println(F("ERR:UNKNOWN_FACE_EXPR"));
     return;
@@ -1330,7 +1411,9 @@ void updateFaceAnimation() {
     } else if (currentFaceExpr == FACE_BULLET) {
       faceDirty = true;
       nextAnimMs = now + 70UL;
-    } else if (currentFaceExpr == FACE_HANDS_UP || currentFaceExpr == FACE_CRACK) {
+    } else if (currentFaceExpr == FACE_HANDS_UP || currentFaceExpr == FACE_CRACK ||
+               currentFaceExpr == FACE_RPS_ROCK || currentFaceExpr == FACE_RPS_PAPER ||
+               currentFaceExpr == FACE_RPS_SCISSORS) {
       faceDirty = true;
       nextAnimMs = now + 220UL;
     } else if (currentFaceExpr == FACE_SLEEP) {

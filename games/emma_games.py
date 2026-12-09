@@ -191,7 +191,8 @@ def play_stone_paper_scissors(
 
     rounds_played = 0
     for round_idx in range(1, max_rounds + 1):
-        _safe_update_oled(dispatcher, f"RPS_R{round_idx}", "CURIOUS", "curious")
+        # Animate pumping closed fist on OLED during countdown ("Stone, Paper, Scissors!")
+        _safe_update_oled(dispatcher, f"RPS_R{round_idx}", "RPS_ROCK", "curious")
         play_sound_effect("hands_up")
         voice.speak(f"Round {round_idx}: Stone, Paper, Scissors, Shoot! Tell me your move.")
 
@@ -226,12 +227,17 @@ def play_stone_paper_scissors(
             "paper": "RPS_PAPER",
             "scissors": "RPS_SCIS",
         }.get(emma_move, "GAME_RPS")
+        face_expr = {
+            "stone": "RPS_ROCK",
+            "paper": "RPS_PAPER",
+            "scissors": "RPS_SCISSORS",
+        }.get(emma_move, "CURIOUS")
         outcome = decide_rps_winner(player_move, emma_move)
         rounds_played += 1
 
         if outcome == "player":
             player_score += 1
-            _safe_update_oled(dispatcher, mode_tag, "CONFUSED", "curious")
+            _safe_update_oled(dispatcher, mode_tag, face_expr, "curious")
             play_sound_effect("recover")
             round_msg = (
                 f"You chose {player_move}, I picked {emma_move}. "
@@ -239,7 +245,7 @@ def play_stone_paper_scissors(
             )
         elif outcome == "emma":
             emma_score += 1
-            _safe_update_oled(dispatcher, mode_tag, "HELLO", "happy")
+            _safe_update_oled(dispatcher, mode_tag, face_expr, "happy")
             play_sound_effect("recover")
             _safe_celebration_wave(dispatcher)
             round_msg = (
@@ -248,7 +254,7 @@ def play_stone_paper_scissors(
             )
         else:
             draws += 1
-            _safe_update_oled(dispatcher, mode_tag, "SPEAKING", "calm")
+            _safe_update_oled(dispatcher, mode_tag, face_expr, "calm")
             play_sound_effect("pew")
             round_msg = (
                 f"We both chose {emma_move}! That's a tie. "
