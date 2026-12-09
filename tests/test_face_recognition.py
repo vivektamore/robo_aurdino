@@ -211,3 +211,30 @@ def test_capture_face_samples_reuses_emma_vision_and_releases_camera(
     )
     assert len(samples) == 3
     assert cap.released is True
+
+
+def test_recognize_face_handles_shifted_box_and_upgrades_saved_crops(tmp_path: Path) -> None:
+    known_dir = tmp_path / "known_faces"
+    frame = np.full((180, 180, 3), 120, dtype=np.uint8)
+    face_patch = _make_face_a(80)
+    frame[50:130, 50:130] = face_patch
+
+    profile = register_face(
+        name="Dhurvin",
+        consent_given=True,
+        known_faces_dir=known_dir,
+        samples=[face_patch, face_patch.copy()],
+    )
+    prof_dir = known_dir / profile["profile_id"]
+    # Simulate an older profile missing `.emb_v2` marker with stale .npy vector
+    marker = prof_dir / ".emb_v2"
+    if marker.exists():
+        marker.unlink()
+    stale = np.full((1, 512), 0.01, dtype=np.float32)
+    np.save(prof_dir / "samples.npy", stale, allow_pickle=False)
+
+    shifted_box = (47, 48, 86, 84)
+    match = recognize_face(frame, face_box=shifted_box, known_faces_dir=known_dir, threshold=0.78)
+    assert match["matched"] is True
+    assert match["name"] == "Dhurvin"
+    assert marker.exists() is True

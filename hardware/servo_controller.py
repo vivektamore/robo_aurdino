@@ -407,13 +407,28 @@ class ServoController:
                 remaining -= chunk
         finally:
             if not self._emergency_stopped and self.hardware.is_connected:
-                try:
-                    stop_ack = self.hardware.send_command(f"SERVO_STOP {cfg.servo_id}")
-                    state.attached = False
-                    state.stopped = False
-                    state.last_ack = stop_ack
-                except ArduinoHardwareError:
-                    pass
+                detached = False
+                for attempt in range(3):
+                    try:
+                        stop_ack = self.hardware.send_command(f"SERVO_STOP {cfg.servo_id}")
+                        state.attached = False
+                        state.stopped = False
+                        state.last_ack = stop_ack
+                        detached = True
+                        break
+                    except ArduinoHardwareError:
+                        if attempt < 2:
+                            self._sleep_fn(0.03)
+                if not detached:
+                    # Last-resort fail-safe so a 360-deg continuous servo cannot keep spinning.
+                    try:
+                        stop_ack = self.hardware.stop()
+                        state.attached = False
+                        state.stopped = True
+                        state.last_ack = stop_ack
+                        self._emergency_stopped = True
+                    except ArduinoHardwareError:
+                        pass
 
         return state.to_dict()
 

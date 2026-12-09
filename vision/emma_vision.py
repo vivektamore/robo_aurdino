@@ -120,6 +120,13 @@ def start_camera(camera_index: int = 0) -> Any:
             "and not currently in use by another application."
         )
 
+    buf_prop = getattr(cv2, "CAP_PROP_BUFFERSIZE", None)
+    if buf_prop is not None and hasattr(capture, "set"):
+        try:
+            capture.set(buf_prop, 1)
+        except Exception:
+            pass
+
     try:
         ok, frame = capture.read()
     except Exception as exc:
@@ -152,18 +159,44 @@ def stop_camera(capture: Optional[Any], destroy_windows: bool = True) -> None:
 
 
 def detect_faces(frame: Any, face_detector: Any) -> List[FaceBox]:
-    """Detect faces in a BGR video frame and return (x, y, w, h) rectangles."""
+    """Detect faces in a BGR/grayscale video frame and return largest-first rectangles."""
     if frame is None:
         return []
 
-    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    if hasattr(frame, "ndim") and frame.ndim == 2:
+        gray = frame
+    else:
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+
+    enhanced = gray
+    try:
+        if hasattr(cv2, "createCLAHE") and hasattr(gray, "shape") and len(gray.shape) == 2:
+            clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+            enhanced = clahe.apply(gray)
+    except Exception:
+        enhanced = gray
+
     raw_faces = face_detector.detectMultiScale(
-        gray,
+        enhanced,
         scaleFactor=1.1,
-        minNeighbors=5,
-        minSize=(40, 40),
+        minNeighbors=4,
+        minSize=(36, 36),
     )
-    return [(int(x), int(y), int(w), int(h)) for (x, y, w, h) in raw_faces]
+    if len(raw_faces) == 0 and enhanced is not gray:
+        try:
+            eq = cv2.equalizeHist(gray)
+            raw_faces = face_detector.detectMultiScale(
+                eq,
+                scaleFactor=1.1,
+                minNeighbors=4,
+                minSize=(36, 36),
+            )
+        except Exception:
+            pass
+
+    boxes = [(int(x), int(y), int(w), int(h)) for (x, y, w, h) in raw_faces]
+    boxes.sort(key=lambda b: b[2] * b[3], reverse=True)
+    return boxes
 
 
 def annotate_frame(

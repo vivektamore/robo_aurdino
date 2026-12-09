@@ -410,13 +410,15 @@ class MovementController:
     def wave_hello(
         self,
         servo_id: Optional[str] = None,
-        waves: int = 2,
+        waves: Optional[int] = None,
         speed_deg_per_sec: Optional[float] = None,
         timeout_seconds: Optional[float] = None,
         check_stop_fn: Optional[Callable[[], bool]] = None,
     ) -> Dict[str, Any]:
-        """Perform a friendly hand wave within safe limits and return to neutral."""
-        if isinstance(waves, bool) or not isinstance(waves, int) or waves < 1 or waves > 4:
+        """Perform a friendly hand wave within safe limits and stop cleanly."""
+        if waves is not None and (
+            isinstance(waves, bool) or not isinstance(waves, int) or waves < 1 or waves > 4
+        ):
             raise ServoValidationError("waves must be an integer between 1 and 4.")
 
         self._ensure_connected()
@@ -440,6 +442,8 @@ class MovementController:
         min_a = int(info["min_angle"])
         max_a = int(info["max_angle"])
         neutral = int(info["neutral_angle"])
+        is_continuous = bool(info.get("continuous"))
+        wave_cycles = waves if waves is not None else (1 if is_continuous else 2)
 
         if target_id == LEFT_HAND_ID:
             active = max(min_a, min(max_a, self.targets.left_hand_angle))
@@ -462,17 +466,18 @@ class MovementController:
         self._acquire_movement_lock()
         try:
             self._stop_requested = False
-            if info.get("continuous"):
+            if is_continuous:
                 reverse = max(min_a, min(max_a, (2 * neutral) - active))
-                for _ in range(waves):
+                for _ in range(wave_cycles):
                     for angle in (active, reverse):
                         self.servo_controller.pulse_servo(
                             servo_id=target_id,
                             target_angle=angle,
                             check_stop_fn=lambda: self._should_abort(check_stop_fn),
                         )
+                        self.servo_controller._sleep_fn(0.08)
             else:
-                for _ in range(waves):
+                for _ in range(wave_cycles):
                     for angle in (active, neutral):
                         move_servo_smoothly(
                             self.servo_controller,
@@ -490,13 +495,15 @@ class MovementController:
 
     def wave_both_hands(
         self,
-        waves: int = 2,
+        waves: Optional[int] = None,
         speed_deg_per_sec: Optional[float] = None,
         timeout_seconds: Optional[float] = None,
         check_stop_fn: Optional[Callable[[], bool]] = None,
     ) -> Dict[str, Any]:
-        """Wave both initialized hand servos within safe bounds and return to neutral."""
-        if isinstance(waves, bool) or not isinstance(waves, int) or waves < 1 or waves > 4:
+        """Wave both initialized hand servos within safe bounds and stop cleanly."""
+        if waves is not None and (
+            isinstance(waves, bool) or not isinstance(waves, int) or waves < 1 or waves > 4
+        ):
             raise ServoValidationError("waves must be an integer between 1 and 4.")
 
         self._ensure_connected()
@@ -522,14 +529,16 @@ class MovementController:
                 min_a = int(info["min_angle"])
                 max_a = int(info["max_angle"])
                 neutral = int(info["neutral_angle"])
+                is_continuous = bool(info.get("continuous"))
+                wave_cycles = waves if waves is not None else (1 if is_continuous else 2)
                 active = (
                     self.targets.left_hand_angle
                     if sid == LEFT_HAND_ID
                     else self.targets.right_hand_angle
                 )
                 active = max(min_a, min(max_a, active))
-                for _ in range(waves):
-                    if info.get("continuous"):
+                for _ in range(wave_cycles):
+                    if is_continuous:
                         reverse = max(min_a, min(max_a, (2 * neutral) - active))
                         for angle in (active, reverse):
                             self.servo_controller.pulse_servo(
@@ -537,6 +546,7 @@ class MovementController:
                                 target_angle=angle,
                                 check_stop_fn=lambda: self._should_abort(check_stop_fn),
                             )
+                            self.servo_controller._sleep_fn(0.08)
                     else:
                         for angle in (active, neutral):
                             move_servo_smoothly(
@@ -649,7 +659,7 @@ def stop_all_movements(controller: MovementController) -> str:
 def wave_hello(
     controller: MovementController,
     servo_id: Optional[str] = None,
-    waves: int = 2,
+    waves: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Perform a friendly hand wave via the given MovementController."""
     return controller.wave_hello(servo_id=servo_id, waves=waves)
@@ -660,6 +670,6 @@ def look_straight(controller: MovementController) -> Dict[str, Any]:
     return controller.look_straight()
 
 
-def wave_both_hands(controller: MovementController, waves: int = 2) -> Dict[str, Any]:
+def wave_both_hands(controller: MovementController, waves: Optional[int] = None) -> Dict[str, Any]:
     """Wave both hands via the given MovementController."""
     return controller.wave_both_hands(waves=waves)

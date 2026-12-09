@@ -73,6 +73,11 @@ class HandWaveDetector:
         self._prev_gray = None
         self._history.clear()
 
+    def mark_reaction_complete(self, timestamp: Optional[float] = None) -> None:
+        """Reset frame diff buffer and start cooldown after EMMA finishes waving/speaking."""
+        self.reset()
+        self._last_trigger_time = time.monotonic() if timestamp is None else float(timestamp)
+
     def process_frame(
         self,
         frame: Any,
@@ -297,9 +302,15 @@ def run_gesture_vision_loop(
 
                 reply = dispatcher.react_to_hand_gesture(recognized_names=recognized_names)
                 banner = "WAVE DETECTED -> WAVING BACK!"
-                banner_until = now + 2.5
                 if voice is not None:
                     voice.speak(reply)
+                # Flush stale frames and restart cooldown after physical wave + TTS finish
+                # so EMMA's own motion does not re-trigger another wave loop.
+                for _ in range(3):
+                    capture.read()
+                finished_at = time.monotonic()
+                detector.mark_reaction_complete(timestamp=finished_at)
+                banner_until = finished_at + 2.0
             elif now > banner_until:
                 banner = (
                     "Cooldown active..."

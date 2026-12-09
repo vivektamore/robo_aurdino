@@ -15,7 +15,11 @@ from gestures.emma_gestures import (
     validate_voice_intent,
 )
 from hardware.display_controller import DisplayController, initialize_display
-from hardware.emma_hardware import ArduinoConnectionError, EmmaHardware
+from hardware.emma_hardware import (
+    ArduinoConnectionError,
+    ArduinoHardwareError,
+    EmmaHardware,
+)
 from hardware.movement_controller import (
     HEAD_ID,
     LEFT_HAND_ID,
@@ -417,11 +421,32 @@ def test_continuous_360_servo_detaches_on_idle_and_waves_with_timed_pulses() -> 
     assert port.servos["HEAD"]["attached"] is True
 
     mover = MovementController(servo_controller=servo_ctrl, settings=settings)
-    mover.wave_hello(waves=1)
+    mover.wave_hello()  # continuous 360-deg defaults to 1 wave cycle (2 pulses), not continuous spinning
+    init_left_pulses = [c for c in port.sent_commands if c.startswith("SERVO_INIT LEFT_HAND")]
+    # 1 initial init + 1 active pulse + 1 reverse pulse = 3 total SERVO_INIT calls
+    assert len(init_left_pulses) == 3
     assert port.servos["LEFT_HAND"]["attached"] is False
     assert "SERVO_STOP LEFT_HAND" in port.sent_commands
     assert any(cmd.startswith("SERVO_INIT LEFT_HAND 10 60 120 120") for cmd in port.sent_commands)
     assert any(cmd.startswith("SERVO_INIT LEFT_HAND 10 60 120 60") for cmd in port.sent_commands)
+
+    # Pulse detach retries if a single SERVO_STOP glitch happens so 360 servo cannot stay spinning
+    orig_send = servo_ctrl.hardware.send_command
+    glitch_state = {"count": 0}
+
+    def flaky_stop(cmd: str) -> str:
+        if cmd == "SERVO_STOP RIGHT_HAND" and glitch_state["count"] == 0:
+            glitch_state["count"] += 1
+            raise ArduinoHardwareError("transient serial glitch")
+        return orig_send(cmd)
+
+    servo_ctrl.hardware.send_command = flaky_stop  # type: ignore[method-assign]
+    try:
+        mover.move_right_hand()
+        assert port.servos["RIGHT_HAND"]["attached"] is False
+        assert glitch_state["count"] == 1
+    finally:
+        servo_ctrl.hardware.send_command = orig_send  # type: ignore[method-assign]
 
     # Emergency STOP still blocks subsequent continuous pulses
     mover.stop_all_movements()

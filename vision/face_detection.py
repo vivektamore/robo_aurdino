@@ -53,12 +53,17 @@ def recognize_single_snapshot(
 
     capture = start_camera(camera_index=camera_index)
     try:
-        # Read a couple of warmup frames so auto-exposure settles, then inspect latest frame.
+        # Read warmup frames so webcam auto-exposure settles before detecting faces.
         frame = None
-        for _ in range(3):
+        for idx in range(8):
             ok, candidate = capture.read()
             if ok and candidate is not None:
                 frame = candidate
+                mean_luma = (
+                    float(candidate.mean()) if hasattr(candidate, "mean") else 255.0
+                )
+                if idx >= 2 and mean_luma > 10.0:
+                    break
 
         if frame is None:
             return {

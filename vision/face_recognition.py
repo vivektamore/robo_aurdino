@@ -98,6 +98,7 @@ def verify_consent(
 def _crop_face_gray(
     image: Any,
     face_box: Optional[FaceBox] = None,
+    trim_margin: bool = True,
 ) -> Optional[np.ndarray]:
     """Safely extract an inner-cropped grayscale face patch."""
     if image is None or not isinstance(image, np.ndarray) or image.size == 0:
@@ -120,11 +121,12 @@ def _crop_face_gray(
         crop = image
 
     # Trim 10% outer edge uniformly to focus on eyes/nose/mouth and reduce jitter.
-    ch, cw = crop.shape[:2]
-    if ch >= 20 and cw >= 20:
-        mx = int(cw * 0.10)
-        my = int(ch * 0.10)
-        crop = crop[my : ch - my, mx : cw - mx]
+    if trim_margin:
+        ch, cw = crop.shape[:2]
+        if ch >= 20 and cw >= 20:
+            mx = int(cw * 0.10)
+            my = int(ch * 0.10)
+            crop = crop[my : ch - my, mx : cw - mx]
 
     if crop.ndim == 3:
         gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
@@ -141,16 +143,21 @@ def _crop_face_gray(
 def extract_face_embedding(
     image: Any,
     face_box: Optional[FaceBox] = None,
+    trim_margin: bool = True,
 ) -> Optional[np.ndarray]:
     """Compute a normalized local feature vector from a BGR/grayscale face image."""
-    gray = _crop_face_gray(image, face_box=face_box)
+    gray = _crop_face_gray(image, face_box=face_box, trim_margin=trim_margin)
     if gray is None:
         return None
 
-    # 1. Smooth & lighting-normalize structural patch (reduces bounding-box jitter).
+    # 1. Smooth & local-CLAHE lighting-normalize structural patch.
     normalized_face = cv2.resize(gray, (64, 64), interpolation=cv2.INTER_AREA)
     normalized_face = cv2.GaussianBlur(normalized_face, (3, 3), 0)
-    normalized_face = cv2.equalizeHist(normalized_face)
+    try:
+        clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(4, 4))
+        normalized_face = clahe.apply(normalized_face)
+    except Exception:
+        normalized_face = cv2.equalizeHist(normalized_face)
 
     patch = cv2.resize(
         normalized_face,
@@ -280,8 +287,10 @@ def capture_face_samples(
                         if auto_capture
                         else "Face ready! CLICK window or press SPACE"
                     )
+                elif len(faces) > 1:
+                    hint_msg = "Multiple faces visible - show only 1 face"
                 else:
-                    hint_msg = "Center 1 face in good light"
+                    hint_msg = "No face detected - look at camera in good light"
 
                 cv2.putText(
                     preview_frame, status_msg, (12, 30),
@@ -422,8 +431,31 @@ class FaceRecognizer:
         self._cached_mtime = None
 
     def _load_profile_samples(self, profile_id: str) -> Optional[np.ndarray]:
-        """Load local `.npy` embeddings for one profile, ignoring corrupted files."""
-        sample_path = self.known_faces_dir / profile_id / SAMPLES_FILENAME
+        """Load local `.npy` embeddings for one profile, upgrading saved crops if needed."""
+        profile_dir = self.known_faces_dir / profile_id
+        sample_path = profile_dir / SAMPLES_FILENAME
+        marker_path = profile_dir / ".emb_v2"
+
+        # If saved crop PNGs exist from an earlier embedding formula, refresh in-memory/disk cleanly.
+        if sample_path.exists() and not marker_path.exists():
+            crop_paths = sorted(profile_dir.glob("sample_*.png"))
+            if crop_paths:
+                rebuilt: List[np.ndarray] = []
+                for crop_file in crop_paths:
+                    img = cv2.imread(str(crop_file), cv2.IMREAD_GRAYSCALE)
+                    if img is not None:
+                        emb = extract_face_embedding(img, trim_margin=False)
+                        if emb is not None:
+                            rebuilt.append(emb)
+                if rebuilt:
+                    arr = np.stack(rebuilt).astype(np.float32)
+                    try:
+                        np.save(sample_path, arr, allow_pickle=False)
+                        marker_path.write_text("v2", encoding="utf-8")
+                    except OSError:
+                        pass
+                    return arr
+
         if not sample_path.exists():
             return None
 
@@ -525,7 +557,42 @@ class FaceRecognizer:
                 "confidence": 0.0,
                 "matched": False,
             }
-        return self._match_embedding(embedding)
+
+        best_result = self._match_embedding(embedding)
+        if best_result["matched"] or face_box is None or not isinstance(image, np.ndarray):
+            return best_result
+
+        # Compensate for Haar bounding-box scale/position jitter by checking slightly
+        # padded/tighter and slightly shifted boxes when the primary crop falls short.
+        x, y, w, h = face_box
+        img_h, img_w = image.shape[:2]
+        candidates: List[FaceBox] = []
+        for pad_ratio in (-0.06, 0.06):
+            dx = int(round(w * pad_ratio))
+            dy = int(round(h * pad_ratio))
+            candidates.append((x - dx, y - dy, w + 2 * dx, h + 2 * dy))
+        shift_x = max(2, int(round(w * 0.05)))
+        shift_y = max(2, int(round(h * 0.05)))
+        for sx, sy in ((-shift_x, 0), (shift_x, 0), (0, -shift_y), (0, shift_y)):
+            candidates.append((x + sx, y + sy, w, h))
+
+        for cx, cy, cw, ch in candidates:
+            nx = max(0, cx)
+            ny = max(0, cy)
+            nw = min(img_w - nx, cw)
+            nh = min(img_h - ny, ch)
+            if nw < 12 or nh < 12:
+                continue
+            alt_emb = extract_face_embedding(image, face_box=(nx, ny, nw, nh))
+            if alt_emb is None:
+                continue
+            alt_res = self._match_embedding(alt_emb)
+            if alt_res["confidence"] > best_result["confidence"]:
+                best_result = alt_res
+            if best_result["matched"]:
+                break
+
+        return best_result
 
     def recognize_faces_in_frame(
         self,
@@ -631,6 +698,7 @@ class FaceRecognizer:
         np.save(profile_dir / SAMPLES_FILENAME, sample_matrix, allow_pickle=False)
         for idx, crop_img in enumerate(preview_crops, start=1):
             cv2.imwrite(str(profile_dir / f"sample_{idx:02d}.png"), crop_img)
+        (profile_dir / ".emb_v2").write_text("v2", encoding="utf-8")
 
         profile_meta = {
             "profile_id": profile_id,
