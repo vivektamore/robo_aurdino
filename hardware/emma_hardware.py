@@ -51,6 +51,12 @@ VALID_FACE_EXPRESSIONS = frozenset(
         "RPS_ROCK",
         "RPS_PAPER",
         "RPS_SCISSORS",
+        "EXERCISE",
+        "TEA_TIME",
+        "READING",
+        "EATING",
+        "PAINTING",
+        "WATCH_TV",
     }
 )
 VALID_FACE_GAZES = frozenset({"CENTER", "LEFT", "RIGHT"})

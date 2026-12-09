@@ -38,6 +38,13 @@ ALLOWED_VOICE_INTENTS = frozenset(
         "PLAY_REFLEX",
         "PLAY_QUIZ",
         "PLAY_GAME",
+        "ACTIVITY_EXERCISE",
+        "ACTIVITY_TEA",
+        "ACTIVITY_READING",
+        "ACTIVITY_EATING",
+        "ACTIVITY_PAINTING",
+        "ACTIVITY_TV",
+        "NORMAL_FACE",
     }
 )
 
@@ -285,6 +292,54 @@ _INTENT_PATTERNS = (
         "PLAY_GAME",
         (
             r"^(?:lets?\s+play(?:\s+a\s+game)?|play\s+a\s+game|play\s+game|game\s+khelte\s+hain)$",
+        ),
+    ),
+    (
+        "ACTIVITY_EXERCISE",
+        (
+            r"^(?:do\s+)?(?:exercise|workout|work\s+out|lift\s+weights?|gym|dumbbell)$",
+            r"^(?:kasrat|exercise|workout)\s+karo$",
+        ),
+    ),
+    (
+        "ACTIVITY_TEA",
+        (
+            r"^(?:tea\s+time|coffee\s+time|(?:drink|have)\s+(?:some\s+)?(?:tea|coffee|breakfast)|breakfast\s+time|afternoon\s+tea)$",
+            r"^(?:chai|coffee)\s+(?:piyo|time)$",
+        ),
+    ),
+    (
+        "ACTIVITY_READING",
+        (
+            r"^(?:read(?:\s+a|\s+the)?\s+(?:newspaper|book|news)|reading\s+time|newspaper)$",
+            r"^(?:akhbar|book|kitab)\s+padho$",
+        ),
+    ),
+    (
+        "ACTIVITY_EATING",
+        (
+            r"^(?:eat(?:\s+lunch|\s+dinner|\s+food|\s+snacks?)?|lunch\s+time|dinner\s+time|eating(?:\s+time)?)$",
+            r"^(?:khana|lunch|dinner)\s+(?:khao|time)$",
+        ),
+    ),
+    (
+        "ACTIVITY_PAINTING",
+        (
+            r"^(?:paint|painting(?:\s+time)?|draw(?:\s+something)?|drawing(?:\s+time)?)$",
+            r"^(?:painting|drawing)\s+karo$",
+        ),
+    ),
+    (
+        "ACTIVITY_TV",
+        (
+            r"^(?:watch(?:\s+the)?\s+(?:tv|television|movie|cartoon)|tv\s+time)$",
+            r"^(?:tv|movie)\s+dekho$",
+        ),
+    ),
+    (
+        "NORMAL_FACE",
+        (
+            r"^(?:normal\s+(?:face|eyes?)|stop\s+animation|clear\s+(?:face|animation))$",
         ),
     ),
 )

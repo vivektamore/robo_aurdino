@@ -38,6 +38,12 @@ VOICE_STATE_TO_EXPRESSION: Dict[str, str] = {
     "RPS_ROCK": "RPS_ROCK",
     "RPS_PAPER": "RPS_PAPER",
     "RPS_SCISSORS": "RPS_SCISSORS",
+    "EXERCISE": "EXERCISE",
+    "TEA_TIME": "TEA_TIME",
+    "READING": "READING",
+    "EATING": "EATING",
+    "PAINTING": "PAINTING",
+    "WATCH_TV": "WATCH_TV",
 }
 
 LEGACY_EXPR_FALLBACK: Dict[str, str] = {
@@ -47,6 +53,12 @@ LEGACY_EXPR_FALLBACK: Dict[str, str] = {
     "RPS_ROCK": "CURIOUS",
     "RPS_PAPER": "HAPPY",
     "RPS_SCISSORS": "CURIOUS",
+    "EXERCISE": "CURIOUS",
+    "TEA_TIME": "HAPPY",
+    "READING": "THINKING",
+    "EATING": "HAPPY",
+    "PAINTING": "HAPPY",
+    "WATCH_TV": "CURIOUS",
 }
 
 
@@ -192,6 +204,8 @@ class OledFaceEngine:
         self._stop_alert_until: float = 0.0
         self._temp_expression: Optional[str] = None
         self._temp_until: float = 0.0
+        self._activity_expression: Optional[str] = None
+        self._activity_until: float = 0.0
         self._last_activity_at: float = now
         self._next_blink_at: float = now + self.auto_blink_seconds
         self._last_greeted: Dict[str, float] = {}
@@ -233,6 +247,8 @@ class OledFaceEngine:
             self._stop_alert_until = now + self.stop_alert_seconds
             self._temp_expression = None
             self._temp_until = 0.0
+            self._activity_expression = None
+            self._activity_until = 0.0
         elif norm_state == "CONFUSED":
             self._temp_expression = "CONFUSED"
             self._temp_until = now + self.confused_seconds
@@ -265,11 +281,47 @@ class OledFaceEngine:
             self._stop_alert_until = 0.0
             self._temp_expression = None
             self._temp_until = 0.0
+            self._activity_expression = None
+            self._activity_until = 0.0
         else:
             self._last_activity_at = self._clock_fn()
         if sync_now:
             self.sync()
         return self.get_snapshot()
+
+    def set_activity(
+        self,
+        expression: str,
+        duration_seconds: float = 12.0,
+        sync_now: bool = True,
+    ) -> FaceSnapshot:
+        """Show a voice-triggered OLED screen animation across SPEAKING/LISTENING turns."""
+        self._mark_activity()
+        norm_expr = str(expression).strip().upper()
+        self._activity_expression = norm_expr
+        self._activity_until = self._clock_fn() + max(0.5, float(duration_seconds))
+        self._temp_expression = None
+        self._temp_until = 0.0
+        if sync_now:
+            self.sync()
+        return self.get_snapshot()
+
+    def clear_activity(self, sync_now: bool = False) -> None:
+        """Clear any active voice-triggered activity animation."""
+        self._activity_expression = None
+        self._activity_until = 0.0
+        if sync_now:
+            self.sync()
+
+    def has_active_activity(self) -> bool:
+        """Return True while a voice-triggered OLED activity animation is active."""
+        if self._activity_expression is None:
+            return False
+        if self._clock_fn() < self._activity_until:
+            return True
+        self._activity_expression = None
+        self._activity_until = 0.0
+        return False
 
     def update_safety_state(
         self,
@@ -351,6 +403,12 @@ class OledFaceEngine:
             self._temp_until = 0.0
             if self._voice_state in ("CONFUSED", "HELLO"):
                 self._voice_state = "WAITING"
+
+        if self._activity_expression is not None:
+            if now < self._activity_until:
+                return (self._activity_expression, "CENTER")
+            self._activity_expression = None
+            self._activity_until = 0.0
 
         expr = voice_state_to_expression(self._voice_state, emotion=self._emotion)
         return (expr, self._gaze)

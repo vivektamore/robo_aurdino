@@ -213,10 +213,34 @@ class EmmaCommandDispatcher:
             return self.run_morning_routine()
 
         if intent_name == "HANDS_UP":
+            self.face_engine.clear_activity(sync_now=False)
             return self.perform_hands_up_gag(include_hands_up=True, speak_fn=None)
 
         if intent_name == "SHOOT_GAG":
+            self.face_engine.clear_activity(sync_now=False)
             return self.perform_hands_up_gag(include_hands_up=False, speak_fn=None)
+
+        activity_specs = {
+            "ACTIVITY_EXERCISE": ("EXERCISE", "EXERCISE", "curious", "Time for a quick workout! Lifting weights on screen!"),
+            "ACTIVITY_TEA": ("TEA_TIME", "TEA_TIME", "happy", "Ah, enjoying a warm cup of tea!"),
+            "ACTIVITY_READING": ("READING", "READING", "curious", "Catching up on the daily news!"),
+            "ACTIVITY_EATING": ("EATING", "EATING", "happy", "Yum! Having a quick snack break!"),
+            "ACTIVITY_PAINTING": ("PAINTING", "PAINTING", "happy", "Working on a masterpiece!"),
+            "ACTIVITY_TV": ("WATCH_TV", "WATCH_TV", "curious", "Relaxing and watching my favorite show!"),
+        }
+        if intent_name in activity_specs:
+            expr, mode_label, emo, reply = activity_specs[intent_name]
+            self.emotion.set_emotion(emo, f"OLED animation {expr}")
+            self.face_engine.set_activity(expr, duration_seconds=12.0, sync_now=False)
+            self._safe_update_display(operating_mode=mode_label)
+            return reply
+
+        if intent_name == "NORMAL_FACE":
+            self.face_engine.clear_activity(sync_now=False)
+            self.emotion.set_emotion("calm", "Returned to normal face")
+            self.face_engine.set_voice_state("WAITING", emotion="calm", sync_now=False)
+            self._safe_update_display(operating_mode="READY")
+            return "Back to normal eyes."
 
         if intent_name in ("PLAY_RPS", "PLAY_REFLEX", "PLAY_QUIZ", "PLAY_GAME"):
             return (
@@ -1413,7 +1437,7 @@ def run_conversation_loop(
         if not (
             active_dispatcher.servo_controller is not None
             and active_dispatcher.servo_controller.emergency_stopped
-        ) and not active_dispatcher.face_engine.get_snapshot().safety_override:
+        ) and not active_dispatcher.face_engine.get_snapshot().safety_override and not active_dispatcher.face_engine.has_active_activity():
             active_dispatcher._safe_update_display(operating_mode="LISTENING")
         try:
             user_text = voice.listen(mode=mode)

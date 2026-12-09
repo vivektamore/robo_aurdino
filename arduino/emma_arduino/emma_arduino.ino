@@ -59,7 +59,13 @@ enum FaceExpr : uint8_t {
   FACE_CRACK = 10,
   FACE_RPS_ROCK = 11,
   FACE_RPS_PAPER = 12,
-  FACE_RPS_SCISSORS = 13
+  FACE_RPS_SCISSORS = 13,
+  FACE_EXERCISE = 14,
+  FACE_TEA = 15,
+  FACE_READING = 16,
+  FACE_EATING = 17,
+  FACE_PAINTING = 18,
+  FACE_TV = 19
 };
 
 // Compact 5x7 ASCII font (0x20..0x7E) stored in Flash (PROGMEM) so OLED text uses 0 bytes SRAM.
@@ -502,6 +508,33 @@ bool renderSingleEyePixel(int16_t x, int16_t y, bool isLeft) {
       return isInsideRoundedBox(rdx, rdy, 16, 6, 4) && rdy >= -3;
     }
 
+    case FACE_EXERCISE:
+    case FACE_READING:
+    case FACE_PAINTING:
+    case FACE_TV: {
+      // Upper half eyes above bottom activity prop
+      int16_t lookShift = (currentFaceExpr == FACE_READING) ? ((animStep & 1) ? -3 : 3) : (faceGazeX / 2);
+      int16_t adx = x - (isLeft ? 40 : 88) - lookShift;
+      int16_t ady = y - 11;
+      int16_t hh = (currentFaceExpr == FACE_EXERCISE) ? 5 : 6;
+      return isInsideRoundedBox(adx, ady, 16, hh, 3) && ady >= -3;
+    }
+
+    case FACE_TEA:
+    case FACE_EATING: {
+      // Relaxed happy curved/squinted eyes above cup or bowl
+      int16_t tdx = x - (isLeft ? 40 : 88);
+      int16_t tdy = y - 12;
+      if (currentFaceExpr == FACE_EATING) {
+        return isInsideRoundedBox(tdx, tdy, 15, 2, 1);
+      }
+      if (!isInsideRoundedBox(tdx, tdy, 16, 6, 4)) {
+        return false;
+      }
+      int16_t cut = tdy - 6;
+      return (cut * cut + tdx * tdx) > 12 * 12 && tdy <= 2;
+    }
+
     case FACE_BULLET: {
       // Shocked eyes darting slightly up while dodging incoming bullet
       int16_t bdy = dy + 2;
@@ -608,6 +641,133 @@ bool renderFullFaceEffectPixel(int16_t x, int16_t y) {
     return drawCuteHandShape(x, y, 64, 33 + bounce, kind);
   }
 
+  if (currentFaceExpr == FACE_EXERCISE) {
+    // Lifting dumbbell bar gripped in hand below eyes
+    int16_t liftY = (animStep & 1) ? 28 : 34;
+    int16_t dx = x - 64;
+    int16_t dy = y - liftY;
+    // Left & right weight plates
+    if (isBoxBorder(dx + 16, dy, 4, 8, 1) || isBoxBorder(dx - 16, dy, 4, 8, 1)) {
+      return true;
+    }
+    if (isBoxBorder(dx + 11, dy, 2, 6, 1) || isBoxBorder(dx - 11, dy, 2, 6, 1)) {
+      return true;
+    }
+    // Horizontal bar + little gripped knuckles
+    if (dy >= -1 && dy <= 1 && dx >= -10 && dx <= 10) {
+      return true;
+    }
+    if (isBoxBorder(dx, dy - 4, 5, 4, 1)) {
+      return true;
+    }
+    return false;
+  }
+
+  if (currentFaceExpr == FACE_TEA) {
+    // Steaming teacup + saucer + rising animated steam wisps
+    int16_t dx = x - 64;
+    int16_t dy = y - 34;
+    if (isBoxBorder(dx, dy, 10, 7, 3)) {
+      return true; // mug body
+    }
+    if (isBoxBorder(dx - 12, dy, 3, 4, 2)) {
+      return true; // handle
+    }
+    if (dy == 8 && dx >= -14 && dx <= 14) {
+      return true; // saucer
+    }
+    // Rising steam wisps (~) above cup
+    int16_t phase = (animStep & 1) ? 1 : -1;
+    if (y >= 20 && y <= 26) {
+      int16_t sway = ((y / 2) & 1) ? phase : -phase;
+      if (dx == (-4 + sway) || dx == (4 - sway)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  if (currentFaceExpr == FACE_READING) {
+    // Open folded newspaper/book with tiny horizontal text lines
+    int16_t bob = (animStep & 1) ? -1 : 0;
+    int16_t rx = x - 64;
+    int16_t ry = y - (33 + bob);
+    if (isBoxBorder(rx, ry, 20, 10, 1)) {
+      return true;
+    }
+    if (rx == 0 && ry >= -9 && ry <= 9) {
+      return true; // center spine fold
+    }
+    // Text lines inside left and right pages
+    if ((ry == -5 || ry == -1 || ry == 3) &&
+        ((rx >= -16 && rx <= -4) || (rx >= 4 && rx <= 16))) {
+      return true;
+    }
+    return false;
+  }
+
+  if (currentFaceExpr == FACE_EATING) {
+    // Chewing mouth curve + noodle/food bowl with steam/chopsticks
+    int16_t dx = x - 64;
+    int16_t chewY = (animStep & 1) ? 19 : 20;
+    if (y == chewY && dx >= -7 && dx <= 7) {
+      return true;
+    }
+    int16_t dy = y - 34;
+    // Semi-rounded bowl outline
+    if (dy >= -3 && dy <= 8 && isBoxBorder(dx, dy - 1, 13, 7, 5)) {
+      return true;
+    }
+    // Chopsticks sticking up at an angle
+    if (dy >= -10 && dy <= -3 && (dx == (dy + 6) || dx == (dy + 10))) {
+      return true;
+    }
+    return false;
+  }
+
+  if (currentFaceExpr == FACE_PAINTING) {
+    // Mini easel canvas on legs + bobbing paintbrush on right
+    int16_t cx = x - 56;
+    int16_t cy = y - 30;
+    if (isBoxBorder(cx, cy, 11, 8, 1)) {
+      return true; // canvas frame
+    }
+    if (cy >= 8 && cy <= 14 && (cx == -6 || cx == 6 || cx == 0)) {
+      return true; // easel stand legs
+    }
+    // Animated paintbrush on the right side
+    int16_t bOff = (animStep & 1) ? -2 : 1;
+    int16_t bx = x - 78;
+    int16_t by = y - (32 + bOff);
+    if (bx >= -3 && bx <= 7 && (by == -bx || by == -bx + 1)) {
+      return true;
+    }
+    return false;
+  }
+
+  if (currentFaceExpr == FACE_TV) {
+    // Retro mini TV box with V-antenna and animated screen bars
+    int16_t dx = x - 64;
+    int16_t dy = y - 35;
+    if (isBoxBorder(dx, dy, 14, 9, 2)) {
+      return true;
+    }
+    // Antenna V above TV
+    if (dy >= -14 && dy <= -9) {
+      int16_t ady = -9 - dy;
+      if (dx == -ady || dx == ady) {
+        return true;
+      }
+    }
+    // Flickering TV screen activity bars inside
+    if (dy >= -4 && dy <= 4 && dx >= -9 && dx <= 9) {
+      if ((animStep & 1) ? (dy == -2 || dy == 2) : (dx == -4 || dx == 4)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   if (currentFaceExpr == FACE_BULLET) {
     // Fast-moving horizontal bullet (===>) streaking left-to-right across the eyes
     int16_t bx = (int16_t)(10 + (animStep % 7) * 18);
@@ -680,7 +840,13 @@ void drawOledFacePages() {
                          currentFaceExpr == FACE_CRACK ||
                          currentFaceExpr == FACE_RPS_ROCK ||
                          currentFaceExpr == FACE_RPS_PAPER ||
-                         currentFaceExpr == FACE_RPS_SCISSORS);
+                         currentFaceExpr == FACE_RPS_SCISSORS ||
+                         currentFaceExpr == FACE_EXERCISE ||
+                         currentFaceExpr == FACE_TEA ||
+                         currentFaceExpr == FACE_READING ||
+                         currentFaceExpr == FACE_EATING ||
+                         currentFaceExpr == FACE_PAINTING ||
+                         currentFaceExpr == FACE_TV);
   for (uint8_t page = 0; page < OLED_FACE_PAGES; page++) {
     if (!oledSetPageCursor(page, 0)) {
       return;
@@ -1310,6 +1476,18 @@ void handleDisplayFace(char *args) {
     nextExpr = FACE_RPS_PAPER;
   } else if (strcmp_P(exprTok, PSTR("RPS_SCISSORS")) == 0) {
     nextExpr = FACE_RPS_SCISSORS;
+  } else if (strcmp_P(exprTok, PSTR("EXERCISE")) == 0) {
+    nextExpr = FACE_EXERCISE;
+  } else if (strcmp_P(exprTok, PSTR("TEA_TIME")) == 0) {
+    nextExpr = FACE_TEA;
+  } else if (strcmp_P(exprTok, PSTR("READING")) == 0) {
+    nextExpr = FACE_READING;
+  } else if (strcmp_P(exprTok, PSTR("EATING")) == 0) {
+    nextExpr = FACE_EATING;
+  } else if (strcmp_P(exprTok, PSTR("PAINTING")) == 0) {
+    nextExpr = FACE_PAINTING;
+  } else if (strcmp_P(exprTok, PSTR("WATCH_TV")) == 0) {
+    nextExpr = FACE_TV;
   } else {
     Serial.println(F("ERR:UNKNOWN_FACE_EXPR"));
     return;
@@ -1413,9 +1591,12 @@ void updateFaceAnimation() {
       nextAnimMs = now + 70UL;
     } else if (currentFaceExpr == FACE_HANDS_UP || currentFaceExpr == FACE_CRACK ||
                currentFaceExpr == FACE_RPS_ROCK || currentFaceExpr == FACE_RPS_PAPER ||
-               currentFaceExpr == FACE_RPS_SCISSORS) {
+               currentFaceExpr == FACE_RPS_SCISSORS || currentFaceExpr == FACE_EXERCISE ||
+               currentFaceExpr == FACE_TEA || currentFaceExpr == FACE_READING ||
+               currentFaceExpr == FACE_EATING || currentFaceExpr == FACE_PAINTING ||
+               currentFaceExpr == FACE_TV) {
       faceDirty = true;
-      nextAnimMs = now + 220UL;
+      nextAnimMs = now + 240UL;
     } else if (currentFaceExpr == FACE_SLEEP) {
       faceDirty = true;
       nextAnimMs = now + 950UL;

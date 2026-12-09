@@ -606,3 +606,36 @@ def test_hands_up_and_shoot_bullet_crack_gag_with_fallback(
     crit_reply = disp_crit.handle_user_input("hands up")
     assert crit_reply is not None and "obstacle is too close" in crit_reply.lower()
     assert not any(c.startswith("SERVO_MOVE") for c in port_crit.sent_commands)
+
+
+def test_voice_triggered_screen_activity_animations_and_zero_servos() -> None:
+    port = FakePhase9SerialPort()
+    dispatcher, _ = _make_3servo_setup(port=port)
+    display = dispatcher.display_controller
+    assert display is not None
+    port.sent_commands.clear()
+
+    cases = [
+        ("do exercise", "EXERCISE", "EXERCISE"),
+        ("tea time", "TEA_TIME", "TEA_TIME"),
+        ("read newspaper", "READING", "READING"),
+        ("lunch time", "EATING", "EATING"),
+        ("painting", "PAINTING", "PAINTING"),
+        ("watch tv", "WATCH_TV", "WATCH_TV"),
+    ]
+    for phrase, expected_expr, expected_mode in cases:
+        reply = dispatcher.handle_user_input(phrase)
+        assert reply is not None
+        assert display.get_display_status()["face_expression"] == expected_expr
+        assert display.get_display_status()["fields"]["MODE"] == expected_mode
+        # Strictly screen-only animation: stays intact even through SPEAKING/LISTENING turns
+        dispatcher.face_engine.set_voice_state("SPEAKING", sync_now=True)
+        assert display.get_display_status()["face_expression"] == expected_expr
+
+    # Must NEVER move physical servos for screen-only animations
+    assert not any(c.startswith("SERVO_MOVE") for c in port.sent_commands)
+
+    # Clear back to normal eyes cleanly
+    clear_reply = dispatcher.handle_user_input("normal face")
+    assert clear_reply == "Back to normal eyes."
+    assert display.get_display_status()["face_expression"] == "NORMAL"
