@@ -53,7 +53,10 @@ enum FaceExpr : uint8_t {
   FACE_THINKING = 4,
   FACE_ALERT = 5,
   FACE_CONFUSED = 6,
-  FACE_SLEEP = 7
+  FACE_SLEEP = 7,
+  FACE_HANDS_UP = 8,
+  FACE_BULLET = 9,
+  FACE_CRACK = 10
 };
 
 // Compact 5x7 ASCII font (0x20..0x7E) stored in Flash (PROGMEM) so OLED text uses 0 bytes SRAM.
@@ -476,16 +479,131 @@ bool renderSingleEyePixel(int16_t x, int16_t y, bool isLeft) {
       return false;
     }
 
+    case FACE_HANDS_UP: {
+      if (!isInsideRoundedBox(dx, dy, 15, 14, 6)) {
+        return false;
+      }
+      int16_t pdx = dx - (faceGazeX / 2);
+      return (pdx * pdx + dy * dy) > 12;
+    }
+
+    case FACE_BULLET: {
+      // Shocked eyes darting slightly up while dodging incoming bullet
+      int16_t bdy = dy + 2;
+      if (!isInsideRoundedBox(dx, bdy, 15, 12, 5)) {
+        return false;
+      }
+      return (dx * dx + bdy * bdy) > 12;
+    }
+
+    case FACE_CRACK: {
+      // Dizzy 'X' eyes for dramatic impact gag
+      int16_t adx = (dx < 0) ? -dx : dx;
+      int16_t ady = (dy < 0) ? -dy : dy;
+      if (adx <= 11 && ady <= 11) {
+        int16_t diff = adx - ady;
+        if (diff < 0) diff = -diff;
+        return diff <= 2;
+      }
+      return false;
+    }
+
     case FACE_NORMAL:
     default:
       return isInsideRoundedBox(dx, dy, 17, 14, 7);
   }
 }
 
+bool renderFullFaceEffectPixel(int16_t x, int16_t y) {
+  if (currentFaceExpr == FACE_HANDS_UP) {
+    // Miniature raised pixel hands (\o/) on left & right sides
+    int16_t bounce = (animStep & 1) ? -2 : 0;
+    int16_t hy = y - bounce;
+    int16_t hdx = (x < 64) ? (x - 9) : (x - 118);
+    int16_t adx = (hdx < 0) ? -hdx : hdx;
+    if (adx <= 5 && hy >= 12 && hy <= 38) {
+      if (hy >= 27) {
+        return adx <= 2; // wrist / forearm
+      }
+      if (hy >= 20) {
+        return adx <= 5; // palm
+      }
+      // Three tiny raised fingers
+      return (adx == 0 || adx == 3 || adx == 5);
+    }
+    return false;
+  }
+
+  if (currentFaceExpr == FACE_BULLET) {
+    // Fast-moving horizontal bullet (===>) streaking left-to-right across the eyes
+    int16_t bx = (int16_t)(10 + (animStep % 7) * 18);
+    int16_t dy = y - 23;
+    int16_t ady = (dy < 0) ? -dy : dy;
+    // Pointed bullet head
+    if (x >= bx && x <= bx + 9) {
+      int16_t tipOffset = (x - bx) / 3;
+      return ady <= (3 - tipOffset);
+    }
+    // Glowing motion trail behind bullet
+    if (x >= bx - 22 && x < bx && ady <= 1) {
+      return ((x + animStep) % 3) != 0 || ady == 0;
+    }
+    // Brief muzzle flash sparks on left edge on early frames
+    if ((animStep % 7) <= 1 && x <= 8) {
+      int16_t sdy = (y - 23 < 0) ? -(y - 23) : (y - 23);
+      return (sdy == x) || (sdy <= 1);
+    }
+    return false;
+  }
+
+  if (currentFaceExpr == FACE_CRACK) {
+    // Radiating jagged glass-crack lines originating around screen center (64, 23)
+    int16_t rdx = x - 64;
+    int16_t rdy = y - 23;
+    int16_t adx = (rdx < 0) ? -rdx : rdx;
+    int16_t ady = (rdy < 0) ? -rdy : rdy;
+    int16_t distSq = rdx * rdx + rdy * rdy;
+
+    // Impact star core
+    if (distSq >= 9 && distSq <= 25 && (adx == ady || adx <= 1 || ady <= 1)) {
+      return true;
+    }
+    // Jagged fracture branches across the glass (0..127 x 0..45)
+    int16_t zig = ((x / 7) & 1) ? 1 : -1;
+    if (rdx != 0) {
+      // Main diagonal cracks X-pattern with zigzag shatter offsets
+      int16_t diag1 = (rdx * 3) / 8 + zig;
+      int16_t diag2 = -(rdx * 3) / 8 - zig;
+      if (rdy == diag1 || rdy == diag2) {
+        return true;
+      }
+      // Secondary steeper crack rays near center
+      if (adx >= 6 && adx <= 42) {
+        int16_t ray1 = (rdx * 2) / 3 + ((x / 5) & 1);
+        int16_t ray2 = -(rdx * 2) / 3 - ((x / 5) & 1);
+        if (rdy == ray1 || rdy == ray2) {
+          return true;
+        }
+      }
+    }
+    // Vertical upper fracture + tiny sparkle near impact
+    if (rdx == zig && y <= 23) {
+      return true;
+    }
+    if ((animStep & 1) && distSq >= 36 && distSq <= 64 && adx == 6) {
+      return true;
+    }
+  }
+  return false;
+}
+
 void drawOledFacePages() {
   if (!oledInitialized) {
     return;
   }
+  bool hasFullOverlay = (currentFaceExpr == FACE_HANDS_UP ||
+                         currentFaceExpr == FACE_BULLET ||
+                         currentFaceExpr == FACE_CRACK);
   for (uint8_t page = 0; page < OLED_FACE_PAGES; page++) {
     if (!oledSetPageCursor(page, 0)) {
       return;
@@ -499,12 +617,21 @@ void drawOledFacePages() {
         uint8_t slice = 0x00;
         bool inLeftZone = (x >= 16 && x <= 60);
         bool inRightZone = (x >= 68 && x <= 122);
-        if (inLeftZone || inRightZone) {
+        if (hasFullOverlay || inLeftZone || inRightZone) {
           for (uint8_t bit = 0; bit < 8; bit++) {
             uint8_t y = (uint8_t)(baseY + bit);
             if (y < 46) {
-              bool px = inLeftZone ? renderSingleEyePixel((int16_t)x, (int16_t)y, true)
-                                   : renderSingleEyePixel((int16_t)x, (int16_t)y, false);
+              bool px = false;
+              if (inLeftZone) {
+                px = renderSingleEyePixel((int16_t)x, (int16_t)y, true);
+              } else if (inRightZone) {
+                px = renderSingleEyePixel((int16_t)x, (int16_t)y, false);
+              }
+              if (hasFullOverlay && renderFullFaceEffectPixel((int16_t)x, (int16_t)y)) {
+                px = (currentFaceExpr == FACE_BULLET || currentFaceExpr == FACE_HANDS_UP)
+                         ? true
+                         : !px;
+              }
               if (px) {
                 slice |= (uint8_t)(1U << bit);
               }
@@ -1096,6 +1223,12 @@ void handleDisplayFace(char *args) {
     nextExpr = FACE_CONFUSED;
   } else if (strcmp_P(exprTok, PSTR("SLEEP")) == 0) {
     nextExpr = FACE_SLEEP;
+  } else if (strcmp_P(exprTok, PSTR("HANDS_UP")) == 0) {
+    nextExpr = FACE_HANDS_UP;
+  } else if (strcmp_P(exprTok, PSTR("BULLET")) == 0) {
+    nextExpr = FACE_BULLET;
+  } else if (strcmp_P(exprTok, PSTR("CRACK")) == 0) {
+    nextExpr = FACE_CRACK;
   } else {
     Serial.println(F("ERR:UNKNOWN_FACE_EXPR"));
     return;
@@ -1194,6 +1327,12 @@ void updateFaceAnimation() {
                currentFaceExpr == FACE_ALERT) {
       faceDirty = true;
       nextAnimMs = now + 450UL;
+    } else if (currentFaceExpr == FACE_BULLET) {
+      faceDirty = true;
+      nextAnimMs = now + 70UL;
+    } else if (currentFaceExpr == FACE_HANDS_UP || currentFaceExpr == FACE_CRACK) {
+      faceDirty = true;
+      nextAnimMs = now + 220UL;
     } else if (currentFaceExpr == FACE_SLEEP) {
       faceDirty = true;
       nextAnimMs = now + 950UL;

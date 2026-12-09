@@ -45,6 +45,8 @@ SUPPORTED_MOVEMENTS = frozenset(
         "return_to_neutral",
         "wave_hello",
         "wave_both_hands",
+        "raise_both_hands",
+        "lower_both_hands",
     }
 )
 
@@ -563,6 +565,67 @@ class MovementController:
 
         return get_servo_status(self.servo_controller)
 
+    def set_both_hands_pose(
+        self,
+        raised: bool = True,
+        speed_deg_per_sec: Optional[float] = None,
+        timeout_seconds: Optional[float] = None,
+        check_stop_fn: Optional[Callable[[], bool]] = None,
+    ) -> Dict[str, Any]:
+        """Raise (`raised=True`) or lower (`raised=False`) both hands safely and stop."""
+        self._ensure_connected()
+        servos = get_servo_status(self.servo_controller).get("servos", {})
+        hand_ids = [sid for sid in (LEFT_HAND_ID, RIGHT_HAND_ID) if sid in servos]
+        if not hand_ids:
+            hand_ids = [self._resolve_servo_id(None)]
+
+        move_speed = (
+            speed_deg_per_sec
+            if speed_deg_per_sec is not None
+            else max(self.targets.speed_deg_per_sec, 45.0)
+        )
+        move_timeout = (
+            timeout_seconds if timeout_seconds is not None else self.targets.timeout_seconds
+        )
+
+        self._acquire_movement_lock()
+        try:
+            self._stop_requested = False
+            for sid in hand_ids:
+                info = servos[sid]
+                min_a = int(info["min_angle"])
+                max_a = int(info["max_angle"])
+                neutral = int(info["neutral_angle"])
+                active = (
+                    self.targets.left_hand_angle
+                    if sid == LEFT_HAND_ID
+                    else self.targets.right_hand_angle
+                )
+                active = max(min_a, min(max_a, active))
+                if info.get("continuous"):
+                    target = active if raised else max(min_a, min(max_a, (2 * neutral) - active))
+                    self.servo_controller.pulse_servo(
+                        servo_id=sid,
+                        target_angle=target,
+                        check_stop_fn=lambda: self._should_abort(check_stop_fn),
+                    )
+                    self.servo_controller._sleep_fn(0.06)
+                else:
+                    target = active if raised else neutral
+                    move_servo_smoothly(
+                        self.servo_controller,
+                        servo_id=sid,
+                        target_angle=target,
+                        speed_deg_per_sec=move_speed,
+                        step_size=self.targets.step_size,
+                        timeout_seconds=move_timeout,
+                        check_stop_fn=lambda: self._should_abort(check_stop_fn),
+                    )
+        finally:
+            self._move_lock.release()
+
+        return get_servo_status(self.servo_controller)
+
     def emergency_stop(self) -> str:
         """Immediately halt and detach all servos."""
         return self.stop_all_movements()
@@ -602,6 +665,10 @@ class MovementController:
             return self.wave_hello(servo_id=servo_id)
         if cleaned == "wave_both_hands":
             return self.wave_both_hands()
+        if cleaned == "raise_both_hands":
+            return self.set_both_hands_pose(raised=True)
+        if cleaned == "lower_both_hands":
+            return self.set_both_hands_pose(raised=False)
         return self.perform_safe_test_sweep(servo_id=servo_id)
 
     def get_movement_status(self) -> Dict[str, Any]:

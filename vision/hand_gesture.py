@@ -182,6 +182,130 @@ class HandWaveDetector:
         )
 
 
+class ShootGestureDetector:
+    """Detects an upward finger-gun recoil flick across recent webcam frames."""
+
+    def __init__(
+        self,
+        window_seconds: float = 0.85,
+        cooldown_seconds: float = 4.5,
+        min_motion_frames: int = 3,
+        min_upward_ratio: float = 0.08,
+        max_horizontal_ratio: float = 0.14,
+        min_area_ratio: float = 0.004,
+        max_area_ratio: float = 0.45,
+    ) -> None:
+        self.window_seconds = window_seconds
+        self.cooldown_seconds = cooldown_seconds
+        self.min_motion_frames = min_motion_frames
+        self.min_upward_ratio = min_upward_ratio
+        self.max_horizontal_ratio = max_horizontal_ratio
+        self.min_area_ratio = min_area_ratio
+        self.max_area_ratio = max_area_ratio
+
+        self._prev_gray: Optional[np.ndarray] = None
+        self._history: Deque[Tuple[float, int, int]] = deque()
+        self._last_trigger_time: float = -1e9
+
+    def reset(self) -> None:
+        """Clear previous frame and motion history."""
+        self._prev_gray = None
+        self._history.clear()
+
+    def mark_reaction_complete(self, timestamp: Optional[float] = None) -> None:
+        """Reset frame diff buffer and start cooldown after EMMA finishes the gag."""
+        self.reset()
+        self._last_trigger_time = time.monotonic() if timestamp is None else float(timestamp)
+
+    def process_frame(
+        self,
+        frame: Any,
+        timestamp: Optional[float] = None,
+    ) -> GestureDetectionResult:
+        """Detect a quick upward finger-gun recoil snap (dominant vertical lift)."""
+        if frame is None or not isinstance(frame, np.ndarray) or frame.size == 0:
+            return GestureDetectionResult(detected=False)
+
+        now = time.monotonic() if timestamp is None else float(timestamp)
+        cooldown_active = (now - self._last_trigger_time) < self.cooldown_seconds
+
+        gray = (
+            cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            if frame.ndim == 3
+            else frame.copy()
+        )
+        height, width = gray.shape[:2]
+        frame_area = max(1, height * width)
+        blurred = cv2.GaussianBlur(gray, (13, 13), 0)
+
+        if self._prev_gray is None or self._prev_gray.shape != blurred.shape:
+            self._prev_gray = blurred
+            self._history.clear()
+            return GestureDetectionResult(detected=False, cooldown_active=cooldown_active)
+
+        delta = cv2.absdiff(self._prev_gray, blurred)
+        self._prev_gray = blurred
+        _, thresh = cv2.threshold(delta, 25, 255, cv2.THRESH_BINARY)
+        dilated = cv2.dilate(thresh, None, iterations=2)
+        contours, _ = cv2.findContours(dilated, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+
+        min_area = max(80, int(frame_area * self.min_area_ratio))
+        max_area = int(frame_area * self.max_area_ratio)
+        best_box: Optional[Tuple[int, int, int, int]] = None
+        best_area = 0.0
+        for contour in contours:
+            area = float(cv2.contourArea(contour))
+            if min_area <= area <= max_area and area > best_area:
+                best_area = area
+                x, y, w, h = cv2.boundingRect(contour)
+                best_box = (int(x), int(y), int(w), int(h))
+
+        while self._history and (now - self._history[0][0]) > self.window_seconds:
+            self._history.popleft()
+
+        if best_box is None:
+            return GestureDetectionResult(detected=False, cooldown_active=cooldown_active)
+
+        bx, by, bw, bh = best_box
+        cx = bx + (bw // 2)
+        cy = by + (bh // 2)
+        self._history.append((now, cx, cy))
+
+        if cooldown_active or len(self._history) < self.min_motion_frames:
+            return GestureDetectionResult(
+                detected=False,
+                motion_box=best_box,
+                centroid=(cx, cy),
+                cooldown_active=cooldown_active,
+            )
+
+        xs = [pt[1] for pt in self._history]
+        ys = [pt[2] for pt in self._history]
+        upward_jump = ys[0] - min(ys)
+        horiz_span = max(xs) - min(xs)
+        min_upward = max(14, int(height * self.min_upward_ratio))
+        max_horiz = max(24, int(width * self.max_horizontal_ratio))
+
+        if upward_jump >= min_upward and horiz_span <= max_horiz and upward_jump > horiz_span:
+            self._last_trigger_time = now
+            self._history.clear()
+            return GestureDetectionResult(
+                detected=True,
+                gesture="SHOOT",
+                motion_box=best_box,
+                centroid=(cx, cy),
+                reversals=0,
+                cooldown_active=False,
+            )
+
+        return GestureDetectionResult(
+            detected=False,
+            motion_box=best_box,
+            centroid=(cx, cy),
+            cooldown_active=cooldown_active,
+        )
+
+
 def annotate_gesture_frame(
     frame: np.ndarray,
     result: GestureDetectionResult,
@@ -229,7 +353,7 @@ def annotate_gesture_frame(
     )
     cv2.putText(
         annotated,
-        "Wave hand to greet EMMA | S = Emergency STOP | Q = Quit",
+        "Wave or finger-gun flick | S = STOP | Q = Quit",
         (12, 58),
         cv2.FONT_HERSHEY_SIMPLEX,
         0.5,
@@ -245,6 +369,7 @@ def run_gesture_vision_loop(
     voice: Optional[Any] = None,
     settings: Optional[EmmaSettings] = None,
     wave_detector: Optional[HandWaveDetector] = None,
+    shoot_detector: Optional[ShootGestureDetector] = None,
     face_detector: Optional[Any] = None,
     face_recognizer: Optional[FaceRecognizer] = None,
     enable_face_recognition: bool = True,
@@ -252,9 +377,12 @@ def run_gesture_vision_loop(
     show_window: bool = True,
     max_frames: Optional[int] = None,
 ) -> int:
-    """Run live webcam hand-wave loop and trigger EMMA's hand wave + greeting."""
+    """Run live webcam hand-wave & finger-gun shoot loop for EMMA."""
     cfg = settings if settings is not None else load_settings()
     detector = wave_detector if wave_detector is not None else HandWaveDetector()
+    gun_detector = (
+        shoot_detector if shoot_detector is not None else ShootGestureDetector()
+    )
 
     active_face_detector = face_detector
     if enable_face_recognition and active_face_detector is None:
@@ -284,6 +412,11 @@ def run_gesture_vision_loop(
 
             now = time.monotonic()
             result = detector.process_frame(frame, timestamp=now)
+            shoot_result = (
+                gun_detector.process_frame(frame, timestamp=now)
+                if not result.detected
+                else GestureDetectionResult(detected=False)
+            )
 
             face_boxes: List[Tuple[int, int, int, int]] = []
             face_labels: List[str] = []
@@ -310,12 +443,30 @@ def run_gesture_vision_loop(
                     capture.read()
                 finished_at = time.monotonic()
                 detector.mark_reaction_complete(timestamp=finished_at)
+                gun_detector.mark_reaction_complete(timestamp=finished_at)
                 banner_until = finished_at + 2.0
+            elif shoot_result.detected:
+                perform_gag = getattr(dispatcher, "perform_hands_up_gag", None)
+                banner = "BANG! -> BULLET & CRACK GAG!"
+                if callable(perform_gag):
+                    reply = perform_gag(
+                        include_hands_up=False,
+                        speak_fn=voice.speak if voice is not None else None,
+                    )
+                    if voice is not None and isinstance(reply, str) and reply:
+                        voice.speak(reply)
+                for _ in range(3):
+                    capture.read()
+                finished_at = time.monotonic()
+                detector.mark_reaction_complete(timestamp=finished_at)
+                gun_detector.mark_reaction_complete(timestamp=finished_at)
+                banner_until = finished_at + 2.5
+                result = shoot_result
             elif now > banner_until:
                 banner = (
                     "Cooldown active..."
-                    if result.cooldown_active
-                    else "Watching for hand wave..."
+                    if (result.cooldown_active or shoot_result.cooldown_active)
+                    else "Watching for wave or finger-gun..."
                 )
 
             if show_window:

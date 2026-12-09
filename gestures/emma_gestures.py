@@ -32,6 +32,8 @@ ALLOWED_VOICE_INTENTS = frozenset(
         "TRACK_FACE",
         "SCAN_ROOM",
         "MORNING_ROUTINE",
+        "HANDS_UP",
+        "SHOOT_GAG",
     }
 )
 
@@ -175,7 +177,7 @@ _INTENT_PATTERNS = (
             r"^(?:wave|raise|lift|move)\s+(?:your\s+)?both(?:\s+(?:hands?|arms?|handles?))?$",
             r"^(?:wave|raise|lift|move)\s+(?:your\s+)?(?:hands?|arms?|handles?)\s+both$",
             r"^both\s+(?:hands?|arms?)(?:\s+(?:wave|up|move|raise|lift))?$",
-            r"^dono\s+(?:hath|haath|hands?|arms?)(?:\s+(?:ko|ke))?\s+(?:upar\s+karo|upar|hilao|hila|uthao|uthhao)$",
+            r"^dono\s+(?:hath|haath|hands?|arms?)(?:\s+(?:ko|ke))?\s+(?:hilao|hila|uthao|uthhao)$",
         ),
     ),
     (
@@ -239,6 +241,19 @@ _INTENT_PATTERNS = (
         "MORNING_ROUTINE",
         (
             r"^(?:good\s+morning(?:\s+emma)?|morning\s+routine|wake\s+up\s+emma)$",
+        ),
+    ),
+    (
+        "HANDS_UP",
+        (
+            r"^(?:hands?\s+up|put\s+your\s+hands?\s+up|raise\s+(?:your\s+)?both\s+hands?\s+up|both\s+hands?\s+up|surrender|stick\s+em\s+up|dont\s+shoot)$",
+            r"^(?:apne\s+)?(?:dono\s+)?(?:hath|haath)\s+upar(?:\s+karo)?$",
+        ),
+    ),
+    (
+        "SHOOT_GAG",
+        (
+            r"^(?:bang(?:\s+bang)?|pew(?:\s+pew)?|shoot(?:\s+emma|\s+me)?|fire|dishoom|goli\s+maro)$",
         ),
     ),
 )

@@ -70,6 +70,7 @@ from voice.emma_voice import (
     EmmaVoice,
     EmmaVoiceError,
     is_exit_command,
+    play_sound_effect,
 )
 
 
@@ -88,6 +89,7 @@ class EmmaCommandDispatcher:
         auto_ultrasonic: bool = False,
         camera_index: int = 0,
         snapshot_fn: Optional[Callable[[], Dict[str, Any]]] = None,
+        sleep_fn: Optional[Callable[[float], None]] = None,
     ) -> None:
         self.hardware = hardware
         self.servo_controller = servo_controller
@@ -103,6 +105,11 @@ class EmmaCommandDispatcher:
         self.auto_ultrasonic: bool = bool(auto_ultrasonic)
         self.camera_index: int = max(0, int(camera_index))
         self._snapshot_fn = snapshot_fn
+        self._sleep_fn: Callable[[float], None] = (
+            sleep_fn
+            if sleep_fn is not None
+            else (getattr(servo_controller, "_sleep_fn", None) or time.sleep)
+        )
         self.last_recognized_names: List[str] = []
         self._obstacle_blocked: bool = False
         self._obstacle_block_reason: str = ""
@@ -199,6 +206,12 @@ class EmmaCommandDispatcher:
 
         if intent_name == "MORNING_ROUTINE":
             return self.run_morning_routine()
+
+        if intent_name == "HANDS_UP":
+            return self.perform_hands_up_gag(include_hands_up=True, speak_fn=None)
+
+        if intent_name == "SHOOT_GAG":
+            return self.perform_hands_up_gag(include_hands_up=False, speak_fn=None)
 
         if intent_name == "REGISTER_FACE":
             return (
@@ -919,6 +932,109 @@ class EmmaCommandDispatcher:
             self._safe_update_display(connection_status="OFFLINE", operating_mode="ERR_CONN")
             return f"Could not initialize servos: {exc}"
 
+    def perform_hands_up_gag(
+        self,
+        include_hands_up: bool = True,
+        speak_fn: Optional[Callable[[str], Any]] = None,
+    ) -> str:
+        """Execute EMO-style hands-up -> OLED bullet -> screen crack -> recovery gag."""
+        if (
+            self.servo_controller is not None
+            and self.servo_controller.emergency_stopped
+        ):
+            self._safe_update_display(operating_mode="SAFE_STOP")
+            return "Emergency stop is active. Keeping servos still."
+
+        if (
+            self.auto_ultrasonic
+            and self._is_connected()
+            and self.sensor_controller is not None
+            and self.sensor_controller.get_sensor_status().get("initialized")
+        ):
+            self.refresh_ultrasonic_safety()
+
+        servos: Dict[str, Any] = {}
+        if (
+            self._is_connected()
+            and self.movement_controller is not None
+            and not self._obstacle_blocked
+        ):
+            try:
+                servos = self.movement_controller.get_movement_status().get("servos", {})
+            except (ServoControllerError, ArduinoHardwareError):
+                servos = {}
+
+        has_hands = any(sid in servos for sid in ("LEFT_HAND", "RIGHT_HAND"))
+        has_head = "HEAD" in servos and not servos["HEAD"].get("continuous")
+
+        try:
+            # Stage 1: Hands up!
+            if include_hands_up:
+                self.emotion.set_emotion("alert", "Hands up gag")
+                self.face_engine.set_voice_state("HANDS_UP", emotion="alert", sync_now=False)
+                self._safe_update_display(operating_mode="HANDS_UP")
+                play_sound_effect("hands_up")
+                if callable(speak_fn):
+                    speak_fn("Whoa! Hands up! Don't shoot!")
+                if has_hands and self.movement_controller is not None and not self._obstacle_blocked:
+                    self.movement_controller.set_both_hands_pose(raised=True)
+                self._sleep_fn(0.35)
+
+            # Stage 2: Incoming bullet animation on OLED
+            self.emotion.set_emotion("alert", "Incoming bullet animation")
+            self.face_engine.set_voice_state("BULLET", emotion="alert", sync_now=False)
+            self._safe_update_display(operating_mode="BULLET!")
+            play_sound_effect("pew")
+            self._sleep_fn(0.65)
+
+            # Stage 3: Screen crack + head recoil
+            self.face_engine.set_voice_state("CRACK", emotion="alert", sync_now=False)
+            self._safe_update_display(operating_mode="CRACK!")
+            play_sound_effect("crack")
+            if has_head and self.movement_controller is not None and not self._obstacle_blocked:
+                head_info = servos["HEAD"]
+                neutral = int(head_info.get("neutral_angle", 90))
+                min_a = int(head_info.get("min_angle", 70))
+                self.movement_controller.look_right(
+                    angle=max(min_a, neutral - 15),
+                    speed_deg_per_sec=60.0,
+                )
+            self._sleep_fn(0.85)
+
+            # Stage 4: Recover smoothly & lower hands
+            self.emotion.set_emotion("happy", "Hands up gag recovery")
+            self.face_engine.set_voice_state("HELLO", emotion="happy", sync_now=False)
+            self.face_engine.trigger_blink()
+            play_sound_effect("recover")
+            if self.movement_controller is not None and not self._obstacle_blocked:
+                if has_head:
+                    self.movement_controller.look_straight(speed_deg_per_sec=60.0)
+                if include_hands_up and has_hands:
+                    self.movement_controller.set_both_hands_pose(raised=False)
+            self._safe_update_display(
+                connection_status="ONLINE" if self._is_connected() else "OFFLINE",
+                servo_controller_status=(
+                    self.movement_controller.get_movement_status()
+                    if self.movement_controller is not None and self._is_connected()
+                    else None
+                ),
+                operating_mode="RECOVERED",
+            )
+        except (
+            MovementConflictError,
+            ServoEmergencyStopError,
+            ServoTimeoutError,
+            ServoControllerError,
+            ArduinoHardwareError,
+        ):
+            pass
+
+        if self._obstacle_blocked:
+            return "Whoa! My screen cracked! Keeping my hands still because an obstacle is too close."
+        if include_hands_up:
+            return "Hands up! Ouch, you cracked my screen! Just kidding, I dodged it!"
+        return "Whoa! That bullet cracked my screen! Just kidding, I'm okay!"
+
     def handle_user_input(self, user_text: str) -> Optional[str]:
         """Return a handled hardware/status response, or None for normal AI chat."""
         intent = recognize_voice_intent(user_text)
@@ -1345,6 +1461,17 @@ def run_conversation_loop(
                 brain=brain,
             )
             voice.speak(track_msg)
+            active_dispatcher.face_engine.set_voice_state(
+                "WAITING", emotion=active_dispatcher.emotion.current_emotion
+            )
+            continue
+
+        if parsed_intent is not None and parsed_intent.intent in ("HANDS_UP", "SHOOT_GAG"):
+            gag_msg = active_dispatcher.perform_hands_up_gag(
+                include_hands_up=(parsed_intent.intent == "HANDS_UP"),
+                speak_fn=voice.speak,
+            )
+            voice.speak(gag_msg)
             active_dispatcher.face_engine.set_voice_state(
                 "WAITING", emotion=active_dispatcher.emotion.current_emotion
             )

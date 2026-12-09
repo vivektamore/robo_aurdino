@@ -219,3 +219,19 @@ def test_vision_module_stays_separate_from_brain_and_voice() -> None:
     assert "emma_voice" not in source_text
     assert "emma_memory" not in source_text
     assert "arduino" not in source_text.lower()
+
+
+def test_shoot_gesture_detector_upward_recoil_triggers_shoot() -> None:
+    from vision.hand_gesture import ShootGestureDetector
+
+    det = ShootGestureDetector(window_seconds=1.0, cooldown_seconds=2.0, min_motion_frames=3)
+    # Build frames with a compact white hand block snapping sharply upward (recoil)
+    y_positions = [160, 155, 130, 100, 75]
+    results = []
+    for idx, y_pos in enumerate(y_positions):
+        frm = np.zeros((240, 320, 3), dtype=np.uint8)
+        cv2 = emma_vision.cv2
+        cv2.rectangle(frm, (140, y_pos), (180, y_pos + 35), (255, 255, 255), -1)
+        results.append(det.process_frame(frm, timestamp=10.0 + idx * 0.08))
+
+    assert any(r.detected and r.gesture == "SHOOT" for r in results)

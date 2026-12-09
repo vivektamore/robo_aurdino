@@ -25,6 +25,28 @@ EXIT_PHRASES = {
     "bye emma",
 }
 
+_SOUND_EFFECT_SEQUENCES = {
+    "hands_up": ((520, 70), (880, 110)),
+    "pew": ((1300, 55), (900, 55), (480, 80)),
+    "crack": ((260, 60), (980, 55), (210, 95)),
+    "recover": ((523, 70), (659, 70), (784, 110)),
+}
+
+
+def play_sound_effect(effect: str) -> bool:
+    """Play a short retro beep sequence on Windows speakers; safe no-op otherwise."""
+    seq = _SOUND_EFFECT_SEQUENCES.get(str(effect).strip().lower())
+    if not seq:
+        return False
+    try:
+        import winsound
+
+        for freq, dur_ms in seq:
+            winsound.Beep(int(freq), int(dur_ms))
+        return True
+    except Exception:
+        return False
+
 
 class EmmaVoiceError(Exception):
     """Base exception for voice input/output errors."""

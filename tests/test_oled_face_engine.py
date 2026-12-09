@@ -20,7 +20,7 @@ from hardware.display_controller import (
     set_face_expression,
     trigger_blink,
 )
-from hardware.emma_hardware import EmmaHardware
+from hardware.emma_hardware import ArduinoCommandError, EmmaHardware
 from hardware.oled_face_engine import (
     OledFaceEngine,
     emotion_to_expression,
@@ -537,3 +537,67 @@ def test_copy_me_face_tracking_scan_room_morning_routine_and_oled_task_modes() -
     head_after_msgs = [c for c in port.sent_commands if c.startswith("SERVO_MOVE HEAD ")]
     assert head_after_msgs, f"Expected HEAD tracking move from {head_before}"
     assert int(head_after_msgs[-1].split()[-1]) > int(head_before)
+
+
+def test_hands_up_and_shoot_bullet_crack_gag_with_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import voice.emma_voice as ev
+    from gestures.emma_gestures import recognize_voice_intent
+
+    monkeypatch.setattr(ev, "play_sound_effect", lambda _eff: True)
+    monkeypatch.setattr(emma_main, "play_sound_effect", lambda _eff: True)
+
+    # Intent separation check
+    assert recognize_voice_intent("hands up").intent == "HANDS_UP"
+    assert recognize_voice_intent("dono hath upar karo").intent == "HANDS_UP"
+    assert recognize_voice_intent("bang").intent == "SHOOT_GAG"
+    assert recognize_voice_intent("pew pew").intent == "SHOOT_GAG"
+    assert recognize_voice_intent("wave both hands").intent == "WAVE_BOTH_HANDS"
+    assert recognize_voice_intent("freeze").intent == "STOP"
+
+    port = FakePhase9SerialPort()
+    dispatcher, _ = _make_3servo_setup(port=port)
+    display = dispatcher.display_controller
+    assert display is not None
+    spoken: List[str] = []
+
+    reply = dispatcher.perform_hands_up_gag(include_hands_up=True, speak_fn=spoken.append)
+    assert "Hands up!" in reply
+    assert any("Hands up!" in msg for msg in spoken)
+    assert "DISPLAY_FACE HANDS_UP" in port.sent_commands
+    assert "DISPLAY_FACE BULLET" in port.sent_commands
+    assert "DISPLAY_FACE CRACK" in port.sent_commands
+    assert "DISPLAY_FACE HAPPY" in port.sent_commands
+    assert "DISPLAY_BLINK" in port.sent_commands
+    assert any(cmd.startswith("SERVO_MOVE LEFT_HAND 125") for cmd in port.sent_commands)
+    assert any(cmd.startswith("SERVO_MOVE RIGHT_HAND 60") for cmd in port.sent_commands)
+    assert port.servos["HEAD"]["angle"] == 90
+
+    # Legacy un-reflashed firmware fallback: rejects HANDS_UP/BULLET/CRACK -> uses ALERT/CONFUSED
+    orig_send = dispatcher.hardware.send_command  # type: ignore[union-attr]
+
+    def legacy_send(cmd: str) -> str:
+        if cmd in ("DISPLAY_FACE HANDS_UP", "DISPLAY_FACE BULLET", "DISPLAY_FACE CRACK"):
+            raise ArduinoCommandError(f"Arduino rejected '{cmd}': ERR:UNKNOWN_FACE_EXPR")
+        return orig_send(cmd)
+
+    dispatcher.hardware.send_command = legacy_send  # type: ignore[method-assign,union-attr]
+    port.sent_commands.clear()
+    try:
+        shoot_reply = dispatcher.perform_hands_up_gag(include_hands_up=False)
+    finally:
+        dispatcher.hardware.send_command = orig_send  # type: ignore[method-assign,union-attr]
+
+    assert "cracked my screen" in shoot_reply.lower()
+    assert "DISPLAY_FACE ALERT" in port.sent_commands
+    assert "DISPLAY_FACE CONFUSED" in port.sent_commands
+
+    # Critical proximity (<10cm) keeps servos still during gag
+    port_crit = FakePhase9SerialPort(distance_reply=b"OK:DISTANCE:6.0\n")
+    disp_crit, _ = _make_3servo_setup(port=port_crit)
+    disp_crit.auto_ultrasonic = True
+    port_crit.sent_commands.clear()
+    crit_reply = disp_crit.handle_user_input("hands up")
+    assert crit_reply is not None and "obstacle is too close" in crit_reply.lower()
+    assert not any(c.startswith("SERVO_MOVE") for c in port_crit.sent_commands)

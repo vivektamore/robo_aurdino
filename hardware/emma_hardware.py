@@ -36,7 +36,19 @@ SUPPORTED_COMMANDS = frozenset(
 )
 DISPLAY_FIELD_KEYS = frozenset({"CONN", "DIST", "WARN", "SERVO", "MODE"})
 VALID_FACE_EXPRESSIONS = frozenset(
-    {"NORMAL", "HAPPY", "CURIOUS", "LISTENING", "THINKING", "ALERT", "CONFUSED", "SLEEP"}
+    {
+        "NORMAL",
+        "HAPPY",
+        "CURIOUS",
+        "LISTENING",
+        "THINKING",
+        "ALERT",
+        "CONFUSED",
+        "SLEEP",
+        "HANDS_UP",
+        "BULLET",
+        "CRACK",
+    }
 )
 VALID_FACE_GAZES = frozenset({"CENTER", "LEFT", "RIGHT"})
 _SERVO_ID_PATTERN = re.compile(r"^[A-Z0-9_]{1,15}$")

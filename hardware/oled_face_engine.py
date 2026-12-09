@@ -32,6 +32,15 @@ VOICE_STATE_TO_EXPRESSION: Dict[str, str] = {
     "HELLO": "HAPPY",
     "STOP": "ALERT",
     "SLEEP": "SLEEP",
+    "HANDS_UP": "HANDS_UP",
+    "BULLET": "BULLET",
+    "CRACK": "CRACK",
+}
+
+LEGACY_EXPR_FALLBACK: Dict[str, str] = {
+    "HANDS_UP": "ALERT",
+    "BULLET": "ALERT",
+    "CRACK": "CONFUSED",
 }
 
 
@@ -359,6 +368,20 @@ class OledFaceEngine:
             self._last_error = ""
             return sent
         except (DisplayControllerError, ArduinoHardwareError) as exc:
+            fallback_expr = LEGACY_EXPR_FALLBACK.get(desired[0])
+            if fallback_expr and "UNKNOWN_FACE_EXPR" in str(exc):
+                try:
+                    sent = ctrl.set_face_expression(
+                        expression=fallback_expr,
+                        gaze=desired[1] if desired[1] != "CENTER" else None,
+                        force=True,
+                    )
+                    self._last_synced_face = desired
+                    self._last_error = ""
+                    return sent
+                except (DisplayControllerError, ArduinoHardwareError) as exc2:
+                    self._last_error = str(exc2)
+                    return False
             self._last_error = str(exc)
             return False
 
