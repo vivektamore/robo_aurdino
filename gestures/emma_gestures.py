@@ -29,6 +29,9 @@ ALLOWED_VOICE_INTENTS = frozenset(
         "OPEN_CAMERA",
         "REGISTER_FACE",
         "INITIALIZE_SERVOS",
+        "TRACK_FACE",
+        "SCAN_ROOM",
+        "MORNING_ROUTINE",
     }
 )
 
@@ -215,6 +218,27 @@ _INTENT_PATTERNS = (
         (
             r"^(?:initialize|init|reinitialize|resume|reconnect|recover|start)\s+(?:all\s+)?(?:the\s+)?(?:servos?|motors?|hardware)$",
             r"^(?:servos?|motors?)\s+(?:initialize|init|start|on)\s+karo$",
+        ),
+    ),
+    (
+        "TRACK_FACE",
+        (
+            r"^(?:copy\s+me|copy\s+my\s+movements?|follow\s+me|follow\s+my\s+face|track\s+me|track\s+my\s+face|start\s+face\s+tracking|face\s+tracking)$",
+            r"^(?:copy\s+karo|mujhe\s+(?:copy|follow)\s+karo|chehra\s+follow\s+karo)$",
+        ),
+    ),
+    (
+        "SCAN_ROOM",
+        (
+            r"^(?:scan|check)\s+(?:the\s+)?(?:room|surroundings|area)$",
+            r"^look\s+around$",
+            r"^(?:charo\s+taraf|aas\s+paas)\s+dekho$",
+        ),
+    ),
+    (
+        "MORNING_ROUTINE",
+        (
+            r"^(?:good\s+morning(?:\s+emma)?|morning\s+routine|wake\s+up\s+emma)$",
         ),
     ),
 )

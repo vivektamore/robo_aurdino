@@ -188,8 +188,17 @@ class EmmaCommandDispatcher:
         if intent_name == "OPEN_CAMERA":
             return self.open_camera_with_greetings(speak_fn=None)
 
+        if intent_name == "TRACK_FACE":
+            return self.track_face_copy_me(speak_fn=None)
+
         if intent_name == "INITIALIZE_SERVOS":
             return self.reinitialize_servos()
+
+        if intent_name == "SCAN_ROOM":
+            return self.run_scan_room()
+
+        if intent_name == "MORNING_ROUTINE":
+            return self.run_morning_routine()
 
         if intent_name == "REGISTER_FACE":
             return (
@@ -220,9 +229,11 @@ class EmmaCommandDispatcher:
         try:
             if intent_name == "MOVE_LEFT_HAND":
                 state = self.movement_controller.move_left_hand()
+                self.face_engine.set_gaze("LEFT", sync_now=False)
                 msg = f"Moved left hand to {state['current_angle']} degrees."
             elif intent_name == "MOVE_RIGHT_HAND":
                 state = self.movement_controller.move_right_hand()
+                self.face_engine.set_gaze("RIGHT", sync_now=False)
                 msg = f"Moved right hand to {state['current_angle']} degrees."
             elif intent_name == "LOOK_LEFT":
                 state = self.movement_controller.look_left()
@@ -255,11 +266,17 @@ class EmmaCommandDispatcher:
             else:
                 return f"Command '{intent_name}' is not supported."
 
-            mode_label = (
-                "WAVE_HELLO"
-                if intent_name in ("WAVE_HELLO", "WAVE_BOTH_HANDS")
-                else "VOICE_CTRL"
-            )
+            task_mode_map = {
+                "MOVE_LEFT_HAND": "LEFT_HAND",
+                "MOVE_RIGHT_HAND": "RIGHT_HAND",
+                "LOOK_LEFT": "LOOK_LEFT",
+                "LOOK_RIGHT": "LOOK_RIGHT",
+                "LOOK_STRAIGHT": "LOOK_CENTER",
+                "RETURN_TO_NEUTRAL": "NEUTRAL",
+                "WAVE_HELLO": "WAVE_HELLO",
+                "WAVE_BOTH_HANDS": "WAVE_BOTH",
+            }
+            mode_label = task_mode_map.get(intent_name, "VOICE_CTRL")
             self._safe_update_display(
                 connection_status="ONLINE",
                 servo_controller_status=self.movement_controller.get_movement_status(),
@@ -612,6 +629,256 @@ class EmmaCommandDispatcher:
         except EmmaVisionError as exc:
             return f"Could not open the camera window: {exc}"
 
+    def track_face_copy_me(
+        self,
+        speak_fn: Optional[Callable[[str], Any]] = None,
+        brain: Optional[EmmaBrain] = None,
+        max_frames: Optional[int] = None,
+    ) -> str:
+        """Follow detected primary face horizontally with OLED gaze and HEAD servo ('copy me')."""
+        tracking_state = {
+            "last_head_move": 0.0,
+            "last_sensor_check": 0.0,
+        }
+        self.emotion.set_emotion("curious", "Copy-me face tracking active")
+        self.face_engine.set_voice_state("LISTENING", emotion="curious", sync_now=False)
+        self._safe_update_display(operating_mode="COPY_ME")
+
+        def _on_faces(
+            recognized_names: List[str],
+            unknown_count: int,
+            x_ratio: Optional[float],
+        ) -> None:
+            greeting = self.greet_recognized_faces(
+                recognized_names=recognized_names,
+                unknown_count=unknown_count,
+                allow_head_greeting=False,
+                primary_face_x_ratio=x_ratio,
+                force_greet=False,
+            )
+            if recognized_names and brain is not None:
+                set_user = getattr(brain, "set_active_user", None)
+                if callable(set_user):
+                    set_user(recognized_names[0])
+            if greeting and callable(speak_fn):
+                speak_fn(greeting)
+
+            now = time.monotonic()
+            if (
+                self.auto_ultrasonic
+                and self._is_connected()
+                and self.sensor_controller is not None
+                and self.sensor_controller.get_sensor_status().get("initialized")
+                and (now - tracking_state["last_sensor_check"]) >= 1.5
+            ):
+                tracking_state["last_sensor_check"] = now
+                self.refresh_ultrasonic_safety()
+
+            if (
+                x_ratio is None
+                or not self._is_connected()
+                or self.movement_controller is None
+                or self._obstacle_blocked
+                or (
+                    self.servo_controller is not None
+                    and self.servo_controller.emergency_stopped
+                )
+            ):
+                self._safe_update_display(operating_mode="COPY_ME")
+                return
+
+            if (now - tracking_state["last_head_move"]) < 0.45:
+                return
+
+            # Keep small deadzone around screen center so the servo stays quiet when centered.
+            offset = 0.5 - float(x_ratio)
+            if abs(offset) < 0.08:
+                return
+
+            try:
+                status = self.movement_controller.get_movement_status()
+                servos = status.get("servos", {})
+                if "HEAD" not in servos:
+                    return
+                head_info = servos["HEAD"]
+                if head_info.get("continuous"):
+                    return
+                min_a = int(head_info.get("min_angle", 70))
+                max_a = int(head_info.get("max_angle", 110))
+                cur_a = int(head_info.get("current_angle", 90))
+
+                targets = self.movement_controller.targets
+                left_dir = 1 if targets.head_left_angle >= targets.head_right_angle else -1
+                step_deg = max(2, min(8, int(round(abs(offset) * 20))))
+                signed_step = step_deg * left_dir if offset > 0 else -step_deg * left_dir
+                next_angle = max(min_a, min(max_a, cur_a + signed_step))
+                if next_angle == cur_a:
+                    return
+
+                tracking_state["last_head_move"] = now
+                if offset > 0:
+                    self.movement_controller.look_left(angle=next_angle, speed_deg_per_sec=60.0)
+                else:
+                    self.movement_controller.look_right(angle=next_angle, speed_deg_per_sec=60.0)
+                self._safe_update_display(
+                    connection_status="ONLINE",
+                    servo_controller_status=self.movement_controller.get_movement_status(),
+                    operating_mode="COPY_ME",
+                )
+            except (
+                MovementConflictError,
+                ServoEmergencyStopError,
+                ServoTimeoutError,
+                ServoControllerError,
+                ArduinoHardwareError,
+            ):
+                pass
+
+        try:
+            vision = EmmaVision(
+                camera_index=self.camera_index,
+                enable_recognition=True,
+                window_name="EMMA Copy Me - Face Tracking (Press Q to Quit)",
+                on_faces_detected=_on_faces,
+            )
+            if max_frames is None:
+                vision.run()
+            else:
+                vision.run(max_frames=max_frames)
+            self.face_engine.set_gaze("CENTER", sync_now=False)
+            self._safe_update_display(operating_mode="READY")
+            return "Stopped copying your face movement."
+        except EmmaVisionError as exc:
+            return f"Could not start face tracking camera: {exc}"
+
+    def run_scan_room(self) -> str:
+        """Safely scan Left, Center, Right with HEAD servo + HC-SR04 and show on OLED."""
+        self.emotion.set_emotion("curious", "Scanning surroundings")
+        self.face_engine.set_voice_state("THINKING", emotion="curious", sync_now=False)
+        self._safe_update_display(operating_mode="SCAN_ROOM")
+
+        if not self._is_connected():
+            self._safe_update_display(connection_status="OFFLINE", operating_mode="NO_HW")
+            return "Arduino is not connected. I cannot scan the room right now."
+
+        if (
+            self.sensor_controller is not None
+            and self.sensor_controller.get_sensor_status().get("initialized")
+        ):
+            safety = self.refresh_ultrasonic_safety()
+            if safety.get("blocked"):
+                self._safe_update_display(operating_mode="OBSTACLE")
+                return f"Scan aborted for safety: {safety.get('message')}"
+
+        readings: List[tuple[str, Optional[float]]] = []
+        sensor_ready = (
+            self.sensor_controller is not None
+            and self.sensor_controller.get_sensor_status().get("initialized")
+        )
+        head_ready = (
+            self.movement_controller is not None
+            and "HEAD" in self.movement_controller.get_movement_status().get("servos", {})
+            and not (self.servo_controller is not None and self.servo_controller.emergency_stopped)
+        )
+
+        def _sample_dir(label: str, gaze: str, move_fn: Optional[Callable[[], Any]]) -> None:
+            if move_fn is not None and head_ready:
+                move_fn()
+            self.face_engine.set_gaze(gaze, sync_now=False)
+            dist_val: Optional[float] = None
+            if sensor_ready and self.sensor_controller is not None:
+                try:
+                    dist_val = float(self.sensor_controller.read_distance())
+                    self._safe_update_display(
+                        distance_cm=dist_val,
+                        operating_mode="SCAN_ROOM",
+                    )
+                except (SensorControllerError, ArduinoHardwareError):
+                    self._safe_update_display(operating_mode="SENSOR_ERR")
+            else:
+                self._safe_update_display(operating_mode="SCAN_ROOM")
+            readings.append((label, dist_val))
+
+        try:
+            if head_ready and self.movement_controller is not None:
+                _sample_dir("Left", "LEFT", self.movement_controller.look_left)
+                _sample_dir("Center", "CENTER", self.movement_controller.look_straight)
+                _sample_dir("Right", "RIGHT", self.movement_controller.look_right)
+                self.movement_controller.look_straight()
+                self.face_engine.set_gaze("CENTER", sync_now=False)
+            else:
+                _sample_dir("Center", "CENTER", None)
+        except (
+            MovementConflictError,
+            ServoEmergencyStopError,
+            ServoTimeoutError,
+            ServoControllerError,
+            ArduinoHardwareError,
+        ) as exc:
+            return f"Room scan interrupted safely: {exc}"
+
+        valid = [(lbl, d) for (lbl, d) in readings if d is not None]
+        self._safe_update_display(operating_mode="SCAN_DONE")
+        if not valid:
+            return "Room scan finished, but no valid ultrasonic readings were available."
+
+        summary = ", ".join(f"{lbl} {d:.1f} cm" for lbl, d in valid)
+        closest_lbl, closest_d = min(valid, key=lambda pair: pair[1])
+        return (
+            f"Room scan complete: {summary}. "
+            f"Closest object is toward {closest_lbl.lower()} at {closest_d:.1f} centimetres."
+        )
+
+    def run_morning_routine(self, active_user_name: Optional[str] = None) -> str:
+        """Greet the user warmly, wake OLED to HAPPY, wave safely, and report path."""
+        self.face_engine.set_sleep(False, sync_now=False)
+        self.emotion.set_emotion("happy", "Morning greeting routine")
+        self.face_engine.set_voice_state("HELLO", emotion="happy", sync_now=False)
+        self._safe_update_display(operating_mode="MORNING")
+
+        user = active_user_name or (
+            self.last_recognized_names[0] if self.last_recognized_names else None
+        )
+        greeting = f"Good morning, {user}!" if user else "Good morning!"
+        dist_note = ""
+
+        if self._is_connected():
+            if (
+                self.sensor_controller is not None
+                and self.sensor_controller.get_sensor_status().get("initialized")
+            ):
+                safety = self.refresh_ultrasonic_safety()
+                dist_val = safety.get("distance_cm")
+                if safety.get("blocked"):
+                    self._safe_update_display(operating_mode="OBSTACLE")
+                    return f"{greeting} Warning: {safety.get('message')} Keeping servos still."
+                if dist_val is not None:
+                    dist_note = f" Path ahead is clear at {float(dist_val):.1f} centimetres."
+
+            if (
+                self.movement_controller is not None
+                and not self._obstacle_blocked
+                and not (self.servo_controller is not None and self.servo_controller.emergency_stopped)
+            ):
+                try:
+                    if self.movement_controller.get_movement_status().get("servos"):
+                        self.movement_controller.wave_hello()
+                        self._safe_update_display(
+                            connection_status="ONLINE",
+                            servo_controller_status=self.movement_controller.get_movement_status(),
+                            operating_mode="MORNING",
+                        )
+                except (
+                    MovementConflictError,
+                    ServoEmergencyStopError,
+                    ServoTimeoutError,
+                    ServoControllerError,
+                    ArduinoHardwareError,
+                ):
+                    pass
+
+        return f"{greeting}{dist_note} Ready to help you today!"
+
     def reinitialize_servos(self) -> str:
         """Explicitly reconnect/re-initialize configured servos on user request."""
         if self.hardware is None or self.servo_controller is None:
@@ -753,6 +1020,10 @@ def setup_hardware_dispatcher(
         movement_controller=mover,
         sensor_controller=sensor,
         display_controller=display,
+        face_engine=OledFaceEngine(
+            display_controller=display,
+            idle_sleep_seconds=90.0,
+        ),
         auto_ultrasonic=auto_sensor_enabled,
         camera_index=settings.camera_index,
     )
@@ -974,6 +1245,7 @@ def run_conversation_loop(
         "WAITING", emotion=active_dispatcher.emotion.current_emotion
     )
     last_vision_check = time.monotonic()
+    last_obstacle_announced = bool(active_dispatcher._obstacle_blocked)
 
     while True:
         if (
@@ -981,7 +1253,16 @@ def run_conversation_loop(
             and active_dispatcher.sensor_controller is not None
             and active_dispatcher.sensor_controller.get_sensor_status().get("initialized")
         ):
-            active_dispatcher.refresh_ultrasonic_safety()
+            safety_info = active_dispatcher.refresh_ultrasonic_safety()
+            now_blocked = bool(safety_info.get("blocked"))
+            if now_blocked and not last_obstacle_announced:
+                voice.speak(
+                    str(
+                        safety_info.get("message")
+                        or "Careful! Obstacle detected too close."
+                    )
+                )
+            last_obstacle_announced = now_blocked
 
         if enable_vision and (time.monotonic() - last_vision_check) >= vision_poll_seconds:
             last_vision_check = time.monotonic()
@@ -1015,7 +1296,9 @@ def run_conversation_loop(
             user_text = voice.listen_text()
 
         if user_text is None:
-            active_dispatcher.face_engine.tick(allow_blink=True)
+            tick_event = active_dispatcher.face_engine.tick(allow_blink=True)
+            if tick_event == "SLEEP":
+                active_dispatcher._safe_update_display(operating_mode="SLEEPING")
             continue
 
         if is_exit_command(user_text):
@@ -1048,6 +1331,20 @@ def run_conversation_loop(
                 brain=brain,
             )
             voice.speak(cam_msg)
+            active_dispatcher.face_engine.set_voice_state(
+                "WAITING", emotion=active_dispatcher.emotion.current_emotion
+            )
+            continue
+
+        if parsed_intent is not None and parsed_intent.intent == "TRACK_FACE":
+            active_dispatcher.face_engine.set_voice_state(
+                "CURIOUS", emotion="curious"
+            )
+            track_msg = active_dispatcher.track_face_copy_me(
+                speak_fn=voice.speak,
+                brain=brain,
+            )
+            voice.speak(track_msg)
             active_dispatcher.face_engine.set_voice_state(
                 "WAITING", emotion=active_dispatcher.emotion.current_emotion
             )
@@ -1086,10 +1383,16 @@ def run_conversation_loop(
             continue
 
         speak_state = "HELLO" if _is_greeting_phrase(user_text) else "SPEAKING"
+        is_mem_reply = any(
+            tok in reply.lower()
+            for tok in ("i will remember", "saved memories", "here is what i remember")
+        )
         active_dispatcher.face_engine.set_voice_state(
             speak_state, emotion=active_dispatcher.emotion.current_emotion
         )
-        active_dispatcher._safe_update_display(operating_mode="SPEAKING")
+        active_dispatcher._safe_update_display(
+            operating_mode="MEMORY" if is_mem_reply else "SPEAKING"
+        )
         voice.speak(reply)
         active_dispatcher.face_engine.set_voice_state(
             "WAITING", emotion=active_dispatcher.emotion.current_emotion

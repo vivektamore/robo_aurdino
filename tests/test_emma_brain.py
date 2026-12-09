@@ -193,3 +193,33 @@ def test_brain_memory_commands_and_clear_confirmation(tmp_path: Path) -> None:
     assert "cleared" in confirm_resp.lower()
     assert mem.retrieve_memories() == []
     assert len(completions.calls) == 1
+
+
+def test_brain_personalized_memory_per_recognized_face(tmp_path: Path) -> None:
+    mem = EmmaMemory(file_path=tmp_path / "emma_memory.json")
+    completions = FakeCompletions(reply_text="Sure Dhurvin, cricket it is!")
+    client = _make_fake_client(completions)
+    brain = EmmaBrain(
+        settings=EmmaSettings(openai_api_key="sk-test-valid"),
+        client=client,
+        memory=mem,
+    )
+
+    brain.set_active_user("Dhurvin")
+    r1 = brain.ask("Emma, remember this: favorite sport is cricket")
+    assert "favorite sport is cricket" in r1
+
+    brain.set_active_user("Vivek")
+    r2 = brain.ask("Emma, remember this: favorite language is Python")
+    assert "favorite language is Python" in r2
+
+    # Active user summary prioritizes Dhurvin's saved memories when Dhurvin returns
+    brain.set_active_user("Dhurvin")
+    recall = brain.ask("Emma, what do you remember about me?")
+    assert "Dhurvin" in recall
+    assert "cricket" in recall
+
+    brain.ask("What sport should we watch?")
+    sys_prompt = completions.calls[-1]["messages"][0]["content"]
+    assert "Person currently in front of EMMA: Dhurvin" in sys_prompt
+    assert "favorite sport is cricket" in sys_prompt

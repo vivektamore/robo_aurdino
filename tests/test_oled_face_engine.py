@@ -484,3 +484,56 @@ def test_face_comeback_greeting_camera_check_and_registration_flow() -> None:
     assert len(reg_calls) == 2
     assert reg_calls[1]["name"] == "Guest Two"
     assert getattr(brain, "active_user", None) == "Guest Two"
+
+
+def test_copy_me_face_tracking_scan_room_morning_routine_and_oled_task_modes() -> None:
+    port = FakePhase9SerialPort(distance_reply=b"OK:DISTANCE:48.0\n")
+    dispatcher, _ = _make_3servo_setup(port=port)
+    display = dispatcher.display_controller
+    assert display is not None
+
+    # 1. Task labels appear on OLED bottom strip
+    dispatcher.handle_user_input("move left hand")
+    assert display.get_display_status()["fields"]["MODE"] == "LEFT_HAND"
+
+    # 2. "scan room" sweeps HEAD Left/Center/Right, reads ultrasonic, updates OLED
+    scan_reply = dispatcher.handle_user_input("scan room")
+    assert scan_reply is not None and "Room scan complete" in scan_reply
+    assert any(cmd == "SERVO_MOVE HEAD 120" for cmd in port.sent_commands)
+    assert any(cmd == "SERVO_MOVE HEAD 60" for cmd in port.sent_commands)
+    assert display.get_display_status()["fields"]["MODE"] == "SCAN_DONE"
+
+    # 3. "good morning emma" wakes SLEEP -> HAPPY OLED + greets & waves
+    dispatcher.face_engine.set_sleep(True)
+    assert display.get_display_status()["face_expression"] == "SLEEP"
+    dispatcher.last_recognized_names = ["Vivek"]
+    morning_reply = dispatcher.handle_user_input("good morning emma")
+    assert morning_reply is not None and "Good morning, Vivek!" in morning_reply
+    assert display.get_display_status()["face_expression"] == "HAPPY"
+    assert display.get_display_status()["fields"]["MODE"] == "MORNING"
+
+    # 4. "copy me" opens live camera face tracking and moves HEAD toward face + gaze
+    port.sent_commands.clear()
+    head_before = dispatcher.movement_controller.get_movement_status()["servos"]["HEAD"]["current_angle"]  # type: ignore[union-attr]
+
+    class FakeTrackVision:
+        def __init__(self, **kwargs: Any) -> None:
+            self.cb = kwargs.get("on_faces_detected")
+
+        def run(self) -> int:
+            assert callable(self.cb)
+            # Face on left side -> head turns toward left & OLED gaze LEFT
+            self.cb(["Vivek"], 0, 0.20)
+            return 1
+
+    orig_ev = emma_main.EmmaVision
+    emma_main.EmmaVision = FakeTrackVision  # type: ignore[misc]
+    try:
+        track_reply = dispatcher.handle_user_input("copy me")
+    finally:
+        emma_main.EmmaVision = orig_ev  # type: ignore[misc]
+
+    assert track_reply == "Stopped copying your face movement."
+    head_after_msgs = [c for c in port.sent_commands if c.startswith("SERVO_MOVE HEAD ")]
+    assert head_after_msgs, f"Expected HEAD tracking move from {head_before}"
+    assert int(head_after_msgs[-1].split()[-1]) > int(head_before)

@@ -113,13 +113,17 @@ def _sanitize_memory_entry(raw: Any) -> Optional[Dict[str, str]]:
     created_at = str(raw.get("created_at", "")).strip() or _now_iso()
     updated_at = str(raw.get("updated_at", "")).strip() or created_at
     mem_id = str(raw.get("id", "")).strip() or f"mem_{uuid4().hex[:8]}"
-    return {
+    entry: Dict[str, str] = {
         "id": mem_id,
         "content": content,
         "category": category,
         "created_at": created_at,
         "updated_at": updated_at,
     }
+    raw_user = raw.get("user")
+    if isinstance(raw_user, str) and raw_user.strip():
+        entry["user"] = " ".join(raw_user.strip().split())
+    return entry
 
 
 def _sanitize_summary_entry(raw: Any) -> Optional[Dict[str, str]]:
@@ -247,6 +251,7 @@ class EmmaMemory:
         content: str,
         category: str = "fact",
         allow_trivial: bool = False,
+        user_name: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """Save a new memory item with a timestamp, preventing duplicates.
 
@@ -267,11 +272,17 @@ class EmmaMemory:
         if clean_category not in VALID_CATEGORIES:
             clean_category = "fact"
 
+        clean_user = " ".join(str(user_name).strip().split()) if user_name else ""
+        if clean_user.lower() == "unknown":
+            clean_user = ""
+
         store = self._load_store()
 
         # Check for duplicates before adding.
         for existing in store["memories"]:
-            if _normalize_text(existing["content"]) == normalized:
+            if _normalize_text(existing["content"]) == normalized and (
+                (existing.get("user") or "").lower() == clean_user.lower()
+            ):
                 result = dict(existing)
                 result["duplicate"] = True
                 return result
@@ -290,13 +301,15 @@ class EmmaMemory:
                 store["preferred_name"] = extracted_name
 
         now = _now_iso()
-        entry = {
+        entry: Dict[str, str] = {
             "id": f"mem_{uuid4().hex[:8]}",
             "content": cleaned,
             "category": clean_category,
             "created_at": now,
             "updated_at": now,
         }
+        if clean_user:
+            entry["user"] = clean_user
         store["memories"].append(entry)
         self._write_store(store)
 
@@ -308,8 +321,9 @@ class EmmaMemory:
         self,
         category: Optional[str] = None,
         limit: Optional[int] = None,
+        user_name: Optional[str] = None,
     ) -> List[Dict[str, str]]:
-        """Return saved memories, optionally filtered by category or limited."""
+        """Return saved memories, optionally filtered by category, user, or limit."""
         store = self._load_store()
         memories: List[Dict[str, str]] = list(store["memories"])
 
@@ -317,13 +331,24 @@ class EmmaMemory:
             target = category.strip().lower()
             memories = [m for m in memories if m["category"] == target]
 
+        if user_name is not None:
+            target_user = " ".join(str(user_name).strip().split()).lower()
+            memories = [
+                m for m in memories if (m.get("user") or "").lower() == target_user
+            ]
+
         if limit is not None and limit >= 0:
             memories = memories[-limit:] if limit > 0 else []
 
         return memories
 
-    def search_memory(self, query: str, limit: int = 5) -> List[Dict[str, str]]:
-        """Find local memories relevant to the given query text."""
+    def search_memory(
+        self,
+        query: str,
+        limit: int = 5,
+        user_name: Optional[str] = None,
+    ) -> List[Dict[str, str]]:
+        """Find local memories relevant to the given query text (prioritizing active user)."""
         cleaned = query.strip()
         if not cleaned or limit <= 0:
             return []
@@ -335,11 +360,13 @@ class EmmaMemory:
 
         norm_query = _normalize_text(cleaned)
         query_tokens = set(_tokenize(cleaned))
+        target_user = " ".join(str(user_name).strip().split()).lower() if user_name else ""
 
         scored: List[Tuple[int, int, Dict[str, str]]] = []
         for idx, item in enumerate(memories):
             content_norm = _normalize_text(item["content"])
             content_tokens = set(_tokenize(item["content"]))
+            item_user = (item.get("user") or "").lower()
 
             score = 0
             if norm_query and norm_query in content_norm:
@@ -353,6 +380,11 @@ class EmmaMemory:
                         q_tok in c_tok or c_tok in q_tok for c_tok in content_tokens
                     ):
                         score += 1
+
+            if target_user and (
+                item_user == target_user or target_user in content_norm
+            ):
+                score += 4
 
             if score > 0:
                 scored.append((score, idx, item))

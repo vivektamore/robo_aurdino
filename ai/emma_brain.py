@@ -132,14 +132,25 @@ class EmmaBrain:
             context_lines.append(
                 f"- Person currently in front of EMMA: {self._active_user_name}"
             )
+            user_memories = self.memory.retrieve_memories(
+                limit=3, user_name=self._active_user_name
+            )
+            for item in user_memories:
+                line = f"- [{item['category']} for {self._active_user_name}] {item['content']}"
+                if line not in context_lines:
+                    context_lines.append(line)
 
         preferred_name = self.memory.get_preferred_name()
         if preferred_name:
             context_lines.append(f"- User's preferred name: {preferred_name}")
 
-        relevant = self.memory.search_memory(user_text, limit=5)
+        relevant = self.memory.search_memory(
+            user_text, limit=5, user_name=self._active_user_name
+        )
         for item in relevant:
-            line = f"- [{item['category']}] {item['content']}"
+            owner = item.get("user")
+            prefix = f"{item['category']} ({owner})" if owner else item["category"]
+            line = f"- [{prefix}] {item['content']}"
             if line not in context_lines:
                 context_lines.append(line)
 
@@ -233,7 +244,11 @@ class EmmaBrain:
             extracted = extract_explicit_user_info(fact)
             category = extracted[0] if extracted is not None else "fact"
             content_to_save = extracted[1] if extracted is not None else fact
-            saved = self.memory.save_memory(content_to_save, category=category)
+            saved = self.memory.save_memory(
+                content_to_save,
+                category=category,
+                user_name=self._active_user_name,
+            )
             if saved is None:
                 return "I could not save that as a memory."
             if saved.get("duplicate"):
@@ -263,12 +278,20 @@ class EmmaBrain:
     def _format_memory_summary(self) -> str:
         """Create a spoken-friendly summary of what EMMA currently remembers."""
         preferred_name = self.memory.get_preferred_name()
-        memories = self.memory.retrieve_memories()
+        memories = (
+            self.memory.retrieve_memories(user_name=self._active_user_name)
+            if self._active_user_name
+            else []
+        )
+        if not memories:
+            memories = self.memory.retrieve_memories()
 
-        if not preferred_name and not memories:
+        if not preferred_name and not memories and not self._active_user_name:
             return "I don't have any saved memories about you yet."
 
         parts: List[str] = []
+        if self._active_user_name:
+            parts.append(f"I am currently speaking with {self._active_user_name}.")
         if preferred_name:
             parts.append(f"Your preferred name is {preferred_name}.")
 
@@ -312,7 +335,11 @@ class EmmaBrain:
         # Save only explicit high-signal profile/preference statements locally.
         explicit_info = extract_explicit_user_info(cleaned)
         if explicit_info is not None:
-            self.memory.save_memory(explicit_info[1], category=explicit_info[0])
+            self.memory.save_memory(
+                explicit_info[1],
+                category=explicit_info[0],
+                user_name=self._active_user_name,
+            )
 
         messages = self._build_messages(cleaned)
 
