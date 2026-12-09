@@ -243,6 +243,7 @@ class ServoController:
     def initialize_servos(
         self,
         servo_configs: Optional[Sequence[ServoConfig]] = None,
+        partial_ok: bool = False,
     ) -> Dict[str, Dict[str, Any]]:
         """Validate servo configs and attach each servo on the connected Arduino."""
         raw_configs = (
@@ -271,27 +272,49 @@ class ServoController:
         new_configs: Dict[str, ServoConfig] = {}
         new_states: Dict[str, ServoState] = {}
 
-        for cfg in validated_list:
+        for idx, cfg in enumerate(validated_list):
+            if idx > 0:
+                # Stagger servo attach calls slightly to reduce MG995 power-rail inrush dips.
+                self._sleep_fn(0.12)
+
             cmd = (
                 f"SERVO_INIT {cfg.servo_id} {cfg.pin} "
                 f"{cfg.min_angle} {cfg.max_angle} {cfg.neutral_angle}"
             )
-            ack = self.hardware.send_command(cmd)
-            expected_prefix = f"OK:SERVO_INIT:{cfg.servo_id}:"
-            if not ack.startswith(expected_prefix):
-                raise ArduinoCommandError(
-                    f"Unexpected SERVO_INIT acknowledgement from Arduino: '{ack}'."
-                )
-
+            ack = ""
             attached_now = True
-            if cfg.continuous:
-                stop_ack = self.hardware.send_command(f"SERVO_STOP {cfg.servo_id}")
-                if stop_ack != f"OK:SERVO_STOP:{cfg.servo_id}":
-                    raise ArduinoCommandError(
-                        f"Unexpected SERVO_STOP acknowledgement from Arduino: '{stop_ack}'."
-                    )
-                ack = stop_ack
-                attached_now = False
+            last_exc: Optional[Exception] = None
+
+            for attempt in range(2):
+                try:
+                    ack = self.hardware.send_command(cmd)
+                    expected_prefix = f"OK:SERVO_INIT:{cfg.servo_id}:"
+                    if not ack.startswith(expected_prefix):
+                        raise ArduinoCommandError(
+                            f"Unexpected SERVO_INIT acknowledgement from Arduino: '{ack}'."
+                        )
+
+                    if cfg.continuous:
+                        stop_ack = self.hardware.send_command(f"SERVO_STOP {cfg.servo_id}")
+                        if stop_ack != f"OK:SERVO_STOP:{cfg.servo_id}":
+                            raise ArduinoCommandError(
+                                f"Unexpected SERVO_STOP acknowledgement from Arduino: '{stop_ack}'."
+                            )
+                        ack = stop_ack
+                        attached_now = False
+                    last_exc = None
+                    break
+                except ArduinoHardwareError as exc:
+                    last_exc = exc
+                    if not self.hardware.is_connected or attempt >= 1:
+                        break
+                    self._sleep_fn(0.25)
+
+            if last_exc is not None:
+                if partial_ok and self.hardware.is_connected:
+                    print(f"[Hardware Warning] Skipping servo '{cfg.servo_id}': {last_exc}")
+                    continue
+                raise last_exc
 
             new_configs[cfg.servo_id] = cfg
             new_states[cfg.servo_id] = ServoState(

@@ -473,3 +473,51 @@ def test_hinglish_voice_intents_match_allowed_movements() -> None:
     assert recognize_voice_intent("sun head right").intent == "LOOK_RIGHT"
     # Normal Hindi conversation must NOT trigger hardware movements
     assert recognize_voice_intent("Aap kaise ho EMMA") is None
+
+
+def test_servo_init_retries_transient_timeout_and_allows_reinit() -> None:
+    port = FakePhase9SerialPort()
+    settings = EmmaSettings(
+        arduino_port="COM3",
+        head_pin=9,
+        head_min_angle=70,
+        head_max_angle=110,
+        head_neutral_angle=90,
+        left_hand_pin=10,
+        left_hand_min_angle=60,
+        left_hand_max_angle=120,
+        left_hand_neutral_angle=90,
+        left_hand_continuous=True,
+    )
+    hw = EmmaHardware(settings=settings, boot_wait=0.0, serial_factory=lambda **kw: port)
+    hw.connect()
+    servo_ctrl = ServoController(hardware=hw, settings=settings, sleep_fn=lambda _d: None)
+
+    orig_send = hw.send_command
+    attempts = {"head": 0}
+
+    def flaky_init(cmd: str) -> str:
+        if cmd.startswith("SERVO_INIT HEAD") and attempts["head"] == 0:
+            attempts["head"] += 1
+            raise ArduinoHardwareError("transient init timeout")
+        return orig_send(cmd)
+
+    hw.send_command = flaky_init  # type: ignore[method-assign]
+    try:
+        status = servo_ctrl.initialize_servos(build_joint_servo_configs(settings), partial_ok=True)
+        assert "HEAD" in status["servos"]
+        assert "LEFT_HAND" in status["servos"]
+        assert attempts["head"] == 1
+    finally:
+        hw.send_command = orig_send  # type: ignore[method-assign]
+
+    mover = MovementController(servo_controller=servo_ctrl, settings=settings)
+    dispatcher = emma_main.EmmaCommandDispatcher(
+        hardware=hw,
+        servo_controller=servo_ctrl,
+        movement_controller=mover,
+    )
+    dispatcher.emergency_stop()
+    reply = dispatcher.handle_user_input("initialize servos")
+    assert reply is not None and "Initialized servos:" in reply
+    assert servo_ctrl.emergency_stopped is False

@@ -188,6 +188,9 @@ class EmmaCommandDispatcher:
         if intent_name == "OPEN_CAMERA":
             return self.open_camera_with_greetings(speak_fn=None)
 
+        if intent_name == "INITIALIZE_SERVOS":
+            return self.reinitialize_servos()
+
         if intent_name == "REGISTER_FACE":
             return (
                 "Say register my face inside interactive mode so I can confirm consent "
@@ -609,6 +612,46 @@ class EmmaCommandDispatcher:
         except EmmaVisionError as exc:
             return f"Could not open the camera window: {exc}"
 
+    def reinitialize_servos(self) -> str:
+        """Explicitly reconnect/re-initialize configured servos on user request."""
+        if self.hardware is None or self.servo_controller is None:
+            return "Arduino hardware mode is not enabled. Start EMMA with --enable-hardware."
+
+        try:
+            if not self._is_connected():
+                self.hardware.connect()
+                for attempt in range(3):
+                    try:
+                        self.hardware.ping()
+                        break
+                    except ArduinoHardwareError:
+                        if attempt >= 2:
+                            raise
+                        time.sleep(0.8)
+
+            configs = build_joint_servo_configs(self.servo_controller.settings)
+            if not configs:
+                return "No servo pins are configured in .env."
+
+            status = self.servo_controller.initialize_servos(configs, partial_ok=True)
+            ready = sorted(status.get("servos", {}).keys())
+            if not ready:
+                return (
+                    "Could not initialize any servos. Check external 5-6V servo power "
+                    "and Sensor Shield wiring."
+                )
+
+            if self.movement_controller is not None:
+                self._safe_update_display(
+                    connection_status="ONLINE",
+                    servo_controller_status=status,
+                    operating_mode="READY",
+                )
+            return f"Initialized servos: {', '.join(ready)}."
+        except ArduinoHardwareError as exc:
+            self._safe_update_display(connection_status="OFFLINE", operating_mode="ERR_CONN")
+            return f"Could not initialize servos: {exc}"
+
     def handle_user_input(self, user_text: str) -> Optional[str]:
         """Return a handled hardware/status response, or None for normal AI chat."""
         intent = recognize_voice_intent(user_text)
@@ -640,12 +683,15 @@ def setup_hardware_dispatcher(
 
     try:
         hw.connect()
-        try:
-            hw.ping()
-        except ArduinoHardwareError:
-            # Some CH340 clones take slightly >2s after DTR reset; retry PING once cleanly.
-            time.sleep(0.8)
-            hw.ping()
+        for attempt in range(3):
+            try:
+                hw.ping()
+                break
+            except ArduinoHardwareError:
+                if attempt >= 2:
+                    raise
+                # CH340 clones can take up to ~3s after DTR reset; flush banner and retry.
+                time.sleep(0.8)
         print(f"[Hardware] Connected to Arduino on {settings.arduino_port} (PING -> PONG).")
     except ArduinoHardwareError as exc:
         print(f"[Hardware Warning] Could not connect to Arduino: {exc}")
@@ -657,16 +703,24 @@ def setup_hardware_dispatcher(
             sensor_controller=sensor,
             display_controller=display,
             auto_ultrasonic=auto_sensor_enabled,
+            camera_index=settings.camera_index,
         )
 
     joint_configs = build_joint_servo_configs(settings)
     if joint_configs:
         try:
-            servo_ctrl.initialize_servos(joint_configs)
-            print(
-                "[Hardware] Initialized configured joints at neutral (no automatic sweep): "
-                + ", ".join(cfg.servo_id for cfg in joint_configs)
-            )
+            servo_status = servo_ctrl.initialize_servos(joint_configs, partial_ok=True)
+            initialized_ids = list(servo_status.get("servos", {}).keys())
+            if initialized_ids:
+                print(
+                    "[Hardware] Initialized configured joints at neutral (no automatic sweep): "
+                    + ", ".join(initialized_ids)
+                )
+            else:
+                print(
+                    "[Hardware Warning] No servos responded during initialization. "
+                    "Check external 5-6V power and wiring, or say 'initialize servos'."
+                )
         except ArduinoHardwareError as exc:
             print(f"[Hardware Warning] Servo initialization skipped: {exc}")
     else:

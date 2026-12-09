@@ -28,6 +28,7 @@ ALLOWED_VOICE_INTENTS = frozenset(
         "CHECK_CAMERA",
         "OPEN_CAMERA",
         "REGISTER_FACE",
+        "INITIALIZE_SERVOS",
     }
 )
 
@@ -207,6 +208,13 @@ _INTENT_PATTERNS = (
         (
             r"^(?:register|save|capture|learn|remember)\s+(?:my\s+|new\s+|a\s+)?face(?:\s+(?:for|as|of|name))?(?:\s+[a-z][a-z\s]{0,30})?$",
             r"^(?:mera\s+)?(?:chehra|face)\s+(?:save|register)\s+karo(?:\s+[a-z][a-z\s]{0,30})?$",
+        ),
+    ),
+    (
+        "INITIALIZE_SERVOS",
+        (
+            r"^(?:initialize|init|reinitialize|resume|reconnect|recover|start)\s+(?:all\s+)?(?:the\s+)?(?:servos?|motors?|hardware)$",
+            r"^(?:servos?|motors?)\s+(?:initialize|init|start|on)\s+karo$",
         ),
     ),
 )
