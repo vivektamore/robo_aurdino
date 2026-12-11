@@ -666,7 +666,7 @@ class MovementController:
                 if self._should_abort(check_stop_fn):
                     break
 
-                if has_head and not head_info.get("continuous"):
+                if head_info is not None and not head_info.get("continuous"):
                     head_target = sway_left if (beat_idx % 2 == 0) else sway_right
                     move_servo_smoothly(
                         self.servo_controller,
@@ -712,7 +712,7 @@ class MovementController:
                             check_stop_fn=lambda: self._should_abort(check_stop_fn),
                         )
 
-            if has_head and not head_info.get("continuous") and not self._should_abort(check_stop_fn):
+            if head_info is not None and not head_info.get("continuous") and not self._should_abort(check_stop_fn):
                 move_servo_smoothly(
                     self.servo_controller,
                     servo_id=HEAD_ID,

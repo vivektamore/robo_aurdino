@@ -1198,7 +1198,7 @@ class EmmaCommandDispatcher:
             and self._is_connected()
             and self.movement_controller is not None
         )
-        if can_dance:
+        if can_dance and self.movement_controller is not None:
             try:
                 servos = self.movement_controller.get_movement_status().get("servos", {})
                 if not any(sid in servos for sid in ("LEFT_HAND", "RIGHT_HAND", "HEAD")):
