@@ -795,17 +795,16 @@ def test_sing_song_intent_music_oled_safe_dance_and_obstacle_guard() -> None:
     assert not any(c.startswith("SERVO_MOVE") for c in port_crit.sent_commands)
 
 
-def test_local_songs_folder_and_youtube_playback_with_stop_music(tmp_path) -> None:
+def test_local_songs_folder_and_robo_voice_singing_fallback_without_youtube(tmp_path) -> None:
     from pathlib import Path
     from gestures.emma_gestures import recognize_voice_intent
-    from voice.music_player import build_youtube_search_url, extract_song_query, find_matching_song
+    from voice.music_player import extract_song_query, find_matching_song
 
     stop_intent = recognize_voice_intent("stop music")
     assert stop_intent is not None and stop_intent.intent == "STOP_MUSIC"
-    yt_intent = recognize_voice_intent("play believer on youtube")
-    assert yt_intent is not None and yt_intent.intent == "SING_SONG"
-    assert extract_song_query("play believer on youtube") == "believer"
-    assert "believer" in build_youtube_search_url("believer")
+    play_intent = recognize_voice_intent("play believer song")
+    assert play_intent is not None and play_intent.intent == "SING_SONG"
+    assert extract_song_query("play shape of you song") == "shape of you"
 
     # Local songs/ MP3 matching
     songs_dir = tmp_path / "songs"
@@ -828,13 +827,10 @@ def test_local_songs_folder_and_youtube_playback_with_stop_music(tmp_path) -> No
             return True
 
     fake_player = FakeAudioPlayer()
-    opened_urls: List[str] = []
     port = FakePhase9SerialPort()
     disp, _ = _make_3servo_setup(port=port)
     disp.songs_dir = songs_dir
     disp.music_player = fake_player  # type: ignore[assignment]
-    disp._youtube_opener_fn = opened_urls.append
-    disp._youtube_resolver_fn = lambda q: f"https://www.youtube.com/watch?v=dQw4w9WgXcQ&q={q}"
 
     local_reply = disp.perform_sing_and_dance(user_text="play kesariya song")
     assert fake_player.played == [kesariya_file]
@@ -846,11 +842,14 @@ def test_local_songs_folder_and_youtube_playback_with_stop_music(tmp_path) -> No
     assert stop_reply == "Music stopped."
     assert fake_player.stopped == 1
 
-    # No local file match for "shape of you" -> opens YouTube and dances
-    yt_reply = disp.perform_sing_and_dance(user_text="play shape of you song")
-    assert len(opened_urls) == 1
-    assert "shape of you" in opened_urls[0]
-    assert "youtube" in yt_reply.lower()
+    # No local file match -> sings in EMMA's robo voice + dances (never opens browser/YouTube)
+    robo_sung: List[tuple[str, str]] = []
+    robo_reply = disp.perform_sing_and_dance(
+        user_text="play shape of you song",
+        sing_fn=lambda text, melody_name="happy_pop": robo_sung.append((text, melody_name)),
+    )
+    assert len(robo_sung) == 2
+    assert robo_reply
 
     # Emergency STOP also halts any playing music immediately
     disp.emergency_stop()

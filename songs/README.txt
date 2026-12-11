@@ -13,5 +13,6 @@ Then say or type inside EMMA:
 - `play my song`
 - `stop music` (to stop playback anytime)
 
-If no matching file is in this folder when you say `play <song name> song`
-(or `play <song name> on youtube`), EMMA opens YouTube in your browser and dances!
+When you ask EMMA to `sing <song>` (or `play <song>` when no matching file
+exists in this folder), EMMA sings the song in her own cute robo voice with
+melody notes, beat rhythm, OLED MUSIC animation, and safe dancing!

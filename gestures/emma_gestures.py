@@ -350,8 +350,7 @@ _INTENT_PATTERNS = (
         (
             r"^(?:(?:please\s+|can\s+you\s+|will\s+you\s+|i\s+want\s+you\s+to\s+))?sing\b.*$",
             r"^(?:any|some|another|one\s+more|new)\s+song\b.*$",
-            r"^(?:please\s+)?play(?:\s+me)?\s+(?:a\s+|any\s+|some\s+|another\s+|.+?\s+)?(?:song|songs|music)(?:\s+on\s+youtube)?\b.*$",
-            r"^(?:please\s+)?(?:play\s+.+?\s+on\s+youtube|youtube\s+.+|open\s+youtube\s+.+)$",
+            r"^(?:please\s+)?play(?:\s+me)?\s+(?:a\s+|any\s+|some\s+|another\s+|.+?\s+)?(?:song|songs|music)\b.*$",
             r"^dance(?:\s+for\s+me|\s+and\s+sing)?$",
             r"^(?:koi\s+bhi\s+|ek\s+|aur\s+)?(?:gana|gaana|song|music)\s+(?:gao|gaao|sunao|sunaao|bajao|play\s+karo)\b.*$",
             r"^(?:nach\s+ke\s+dikhao|dance\s+karo)$",

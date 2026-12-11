@@ -80,9 +80,7 @@ from voice.emma_voice import (
 )
 from voice.music_player import (
     LocalAudioPlayer,
-    extract_song_query,
     find_matching_song,
-    play_youtube_song,
 )
 
 
@@ -104,8 +102,6 @@ class EmmaCommandDispatcher:
         sleep_fn: Optional[Callable[[float], None]] = None,
         music_player: Optional[LocalAudioPlayer] = None,
         songs_dir: Optional[Path] = None,
-        youtube_opener_fn: Optional[Callable[[str], Any]] = None,
-        youtube_resolver_fn: Optional[Callable[[str], str]] = None,
     ) -> None:
         self.hardware = hardware
         self.servo_controller = servo_controller
@@ -130,8 +126,6 @@ class EmmaCommandDispatcher:
         self.music_player: LocalAudioPlayer = (
             music_player if music_player is not None else LocalAudioPlayer(songs_dir=songs_dir)
         )
-        self._youtube_opener_fn = youtube_opener_fn
-        self._youtube_resolver_fn = youtube_resolver_fn
         self.last_recognized_names: List[str] = []
         self._obstacle_blocked: bool = False
         self._obstacle_block_reason: str = ""
@@ -1247,17 +1241,16 @@ class EmmaCommandDispatcher:
                 pass
 
         lowered = user_text.strip().lower()
-        song_query = extract_song_query(user_text)
-        wants_youtube = "youtube" in lowered
-        wants_play = lowered.startswith("play ") or " local song" in lowered or " my song" in lowered or " bajao" in lowered
+        wants_play = (
+            lowered.startswith("play ")
+            or " local song" in lowered
+            or " my song" in lowered
+            or " bajao" in lowered
+        )
 
-        # Option 1 & 2: Local MP3/WAV from songs/ OR YouTube playback for real songs
-        if not emergency_active and (wants_youtube or wants_play):
-            matched_local = (
-                None
-                if wants_youtube
-                else find_matching_song(user_text, songs_dir=self.songs_dir)
-            )
+        # Play matching local MP3/WAV from songs/ if available; otherwise sing in EMMA's robo voice.
+        if not emergency_active and wants_play:
+            matched_local = find_matching_song(user_text, songs_dir=self.songs_dir)
             if matched_local is not None:
                 self.emotion.set_emotion("happy", f"Playing {matched_local.stem}")
                 self.face_engine.set_activity("MUSIC", duration_seconds=30.0, sync_now=False)
@@ -1271,34 +1264,10 @@ class EmmaCommandDispatcher:
                         return f"{play_msg} (Keeping my hands still because an obstacle is too close.)"
                     return f"{play_msg} Say stop music anytime to stop!"
 
-            if wants_youtube or (wants_play and song_query):
-                yt_query = song_query or "happy upbeat robot dance song"
-                self.emotion.set_emotion("happy", f"Playing {yt_query} on YouTube")
-                self.face_engine.set_activity("MUSIC", duration_seconds=25.0, sync_now=False)
-                self._safe_update_display(operating_mode="YOUTUBE")
-                opened, yt_url = play_youtube_song(
-                    yt_query,
-                    opener_fn=self._youtube_opener_fn,
-                    resolver_fn=self._youtube_resolver_fn,
-                )
-                reply = (
-                    f"Playing {yt_query} on YouTube! Let's dance!"
-                    if opened
-                    else f"Could not open browser automatically, search YouTube for: {yt_url}"
-                )
-                if callable(speak_fn):
-                    speak_fn(reply)
-                _run_dance_beats(beats=2)
-                self.face_engine.clear_activity(sync_now=False)
-                self._safe_update_display(operating_mode="READY")
-                if self._obstacle_blocked:
-                    return f"{reply} (Keeping my hands still because an obstacle is too close.)"
-                return reply
-
             if "local" in lowered:
                 return (
                     "Your songs folder has no audio files yet! Add MP3 or WAV files "
-                    "to EMMA_AI_ROBOT/songs, or say play a song on YouTube."
+                    "to EMMA_AI_ROBOT/songs, or say sing a song to hear my robot voice."
                 )
 
         builtin_songs = (

@@ -1,10 +1,7 @@
-"""Local audio jukebox and YouTube song player for EMMA AI Robot.
+"""Local audio jukebox (`songs/` MP3/WAV player) for EMMA AI Robot.
 
-Supports:
-1. Local `.mp3`, `.wav`, `.wma`, `.m4a`, `.aac`, `.ogg` files placed in `songs/`
-   using Windows built-in `winmm.dll` MCI playback (zero external packages).
-2. Online YouTube song playback via the system browser (`webbrowser`), resolving
-   the top video `watch?v=...` link when reachable or falling back to search.
+Plays local `.mp3`, `.wav`, `.wma`, `.m4a`, `.aac`, `.ogg` files placed in `songs/`
+using Windows built-in `winmm.dll` MCI playback (zero external packages).
 """
 
 from __future__ import annotations
@@ -13,11 +10,8 @@ import ctypes
 import re
 import sys
 import threading
-import urllib.parse
-import urllib.request
-import webbrowser
 from pathlib import Path
-from typing import Callable, List, Optional, Tuple
+from typing import List, Optional, Tuple
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_SONGS_DIR = PROJECT_ROOT / "songs"
@@ -44,9 +38,6 @@ _STOP_WORDS = {
     "any",
     "some",
     "another",
-    "on",
-    "youtube",
-    "from",
     "gana",
     "gaana",
     "sunao",
@@ -88,11 +79,10 @@ def extract_song_query(user_text: str) -> str:
     lead_patterns = (
         r"^(?:hey\s+emma|ok\s+emma|emma)\s+",
         r"^(?:please|can\s+you|could\s+you|will\s+you|i\s+want\s+you\s+to)\s+",
-        r"^(?:open\s+youtube\s+(?:and\s+play\s+)?|youtube\s+)",
         r"^(?:play|sing)(?:\s+me)?(?:\s+(?:the|a|an|any|some|my|local)\s+(?:song|songs|music|track))?\s*",
     )
     trail_patterns = (
-        r"\s+(?:on\s+youtube|from\s+youtube|youtube|please|for\s+me)$",
+        r"\s+(?:please|for\s+me)$",
         r"\s+(?:song|songs|music|track|bajao|sunao|gao|karo)$",
     )
 
@@ -222,51 +212,3 @@ class LocalAudioPlayer:
 
             self._current_file = target
             return True, f"Playing '{target.stem}'."
-
-
-def build_youtube_search_url(query: str) -> str:
-    """Build a safe YouTube search URL for any requested song."""
-    cleaned = query.strip() or "happy upbeat music"
-    encoded = urllib.parse.quote_plus(cleaned)
-    return f"https://www.youtube.com/results?search_query={encoded}"
-
-
-def resolve_youtube_watch_url(query: str, timeout: float = 3.0) -> str:
-    """Resolve the first YouTube `watch?v=...` video URL, falling back to search."""
-    search_url = build_youtube_search_url(query)
-    req = urllib.request.Request(
-        search_url,
-        headers={
-            "User-Agent": (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-            )
-        },
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            html = resp.read(300_000).decode("utf-8", errors="ignore")
-        match = re.search(r'"videoId":"([A-Za-z0-9_-]{11})"', html)
-        if match:
-            video_id = match.group(1)
-            return f"https://www.youtube.com/watch?v={video_id}&autoplay=1"
-    except Exception:
-        pass
-    return search_url
-
-
-def play_youtube_song(
-    query: str,
-    opener_fn: Optional[Callable[[str], Any]] = None,
-    resolver_fn: Optional[Callable[[str], str]] = None,
-) -> Tuple[bool, str]:
-    """Open the requested song on YouTube in the browser."""
-    target_query = query.strip() or "happy upbeat song"
-    resolve = resolver_fn if resolver_fn is not None else resolve_youtube_watch_url
-    open_browser = opener_fn if opener_fn is not None else webbrowser.open
-    url = resolve(target_query)
-    try:
-        open_browser(url)
-        return True, url
-    except Exception:
-        return False, url
