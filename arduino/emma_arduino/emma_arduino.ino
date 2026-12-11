@@ -536,12 +536,15 @@ bool renderSingleEyePixel(int16_t x, int16_t y, bool isLeft) {
     }
 
     case FACE_BULLET: {
-      // Shocked eyes darting slightly up while dodging incoming bullet
-      int16_t bdy = dy + 2;
-      if (!isInsideRoundedBox(dx, bdy, 15, 12, 5)) {
+      // Shocked eyes darting outward and squinting back in 3D depth as bullet zooms in
+      int16_t step = (int16_t)(animStep % 6);
+      int16_t dodgeOut = isLeft ? -(step * 2) : (step * 2);
+      int16_t bdx = x - (isLeft ? 36 : 92) - dodgeOut;
+      int16_t bdy = y - 16 + (step / 2);
+      if (!isInsideRoundedBox(bdx, bdy, 13, 10, 4)) {
         return false;
       }
-      return (dx * dx + bdy * bdy) > 12;
+      return (bdx * bdx + bdy * bdy) > 9;
     }
 
     case FACE_CRACK: {
@@ -769,23 +772,42 @@ bool renderFullFaceEffectPixel(int16_t x, int16_t y) {
   }
 
   if (currentFaceExpr == FACE_BULLET) {
-    // Fast-moving horizontal bullet (===>) streaking left-to-right across the eyes
-    int16_t bx = (int16_t)(10 + (animStep % 7) * 18);
-    int16_t dy = y - 23;
-    int16_t ady = (dy < 0) ? -dy : dy;
-    // Pointed bullet head
-    if (x >= bx && x <= bx + 9) {
-      int16_t tipOffset = (x - bx) / 3;
-      return ady <= (3 - tipOffset);
+    // True 3D Z-depth perspective projectile zooming toward screen center (64, 23)
+    static const uint8_t BULLET_RADII[6] = {2, 4, 7, 10, 14, 19};
+    uint8_t step = (uint8_t)(animStep % 6);
+    int16_t r = (int16_t)BULLET_RADII[step];
+    int16_t rdx = x - 64;
+    int16_t rdy = y - 23;
+    int16_t distSq = rdx * rdx + rdy * rdy;
+
+    // Outer 3D cylindrical bullet casing rim
+    int16_t innerRim = (r > 3) ? (r - 2) : 0;
+    if (distSq <= (r * r) && distSq >= (innerRim * innerRim)) {
+      return true;
     }
-    // Glowing motion trail behind bullet
-    if (x >= bx - 22 && x < bx && ady <= 1) {
-      return ((x + animStep) % 3) != 0 || ady == 0;
+
+    // 3D tapered bullet nose ring + off-center metallic highlight
+    if (r >= 4) {
+      int16_t noseR = r / 2;
+      int16_t noseIn = (noseR > 2) ? (noseR - 2) : 0;
+      if (distSq <= (noseR * noseR) && distSq >= (noseIn * noseIn)) {
+        return true;
+      }
+      // 3D specular highlight dot offset toward upper-left of bullet tip
+      int16_t hx = rdx + (r / 4);
+      int16_t hy = rdy + (r / 4);
+      if ((hx * hx + hy * hy) <= ((r >= 10) ? 4 : 1)) {
+        return true;
+      }
     }
-    // Brief muzzle flash sparks on left edge on early frames
-    if ((animStep % 7) <= 1 && x <= 8) {
-      int16_t sdy = (y - 23 < 0) ? -(y - 23) : (y - 23);
-      return (sdy == x) || (sdy <= 1);
+
+    // Perspective warp speed rays converging toward vanishing point (64, 23)
+    if (distSq > (r + 1) * (r + 1) && distSq <= (r + 14) * (r + 14)) {
+      int16_t adx = (rdx < 0) ? -rdx : rdx;
+      int16_t ady = (rdy < 0) ? -rdy : rdy;
+      if (adx == ady * 2 || adx == ady || (step == 0 && (adx <= 1 || ady <= 1))) {
+        return true;
+      }
     }
     return false;
   }

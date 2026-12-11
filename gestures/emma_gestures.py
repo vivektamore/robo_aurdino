@@ -340,6 +340,9 @@ _INTENT_PATTERNS = (
         "NORMAL_FACE",
         (
             r"^(?:normal\s+(?:face|eyes?)|stop\s+animation|clear\s+(?:face|animation))$",
+            r"^(?:lower|put\s+down)\s+(?:your\s+)?hands?$",
+            r"^hands?\s+down$",
+            r"^(?:dono\s+)?(?:hath|haath)\s+niche(?:\s+karo)?$",
         ),
     ),
 )

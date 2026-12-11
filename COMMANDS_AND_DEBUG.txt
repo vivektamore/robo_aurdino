@@ -1,0 +1,162 @@
+EMMA AI ROBOT — FULL SETUP, DEBUG & RUN COMMANDS
+==================================================
+
+Run all commands inside your project folder (EMMA_AI_ROBOT or robo_aurdino).
+NOTE: Replace COM3 with your Arduino's actual COM port (COM3 on Lenovo PC, COM5 on main PC).
+
+
+1. GIT SYNC & PYTHON ENVIRONMENT SETUP
+--------------------------------------
+
+# Pull latest updates from GitHub
+git pull origin main
+
+# Create virtual environment (use python, py -3.10, or py -3.11 depending on PC)
+python -m venv .venv
+
+# Upgrade pip and install dependencies
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+
+# Create and edit .env (set OPENAI_API_KEY, ARDUINO_PORT, pins, LEFT/RIGHT_HAND_MODE=360, VOICE_LANGUAGE=en-IN, AUTO_ULTRASONIC=true)
+Copy-Item .env.example .env
+notepad .env
+
+# Verify .env settings (safe - does not print API key)
+.\.venv\Scripts\python.exe -c "from config.settings import load_settings; s = load_settings(); print('KEY_SET:', s.has_openai_api_key(), '| PORT:', s.arduino_port, '| HEAD:', s.head_pin, s.head_continuous, '| LEFT:', s.left_hand_pin, s.left_hand_continuous, s.left_hand_pulse_seconds, '| RIGHT:', s.right_hand_pin, s.right_hand_continuous, s.right_hand_pulse_seconds, '| TRIG/ECHO:', s.ultrasonic_trig_pin, s.ultrasonic_echo_pin, '| OLED:', s.oled_i2c_address, '| AUTO_US:', s.auto_ultrasonic)"
+
+
+2. ARDUINO PORT, SERIAL & FIRMWARE FLASH
+----------------------------------------
+
+# List detected COM ports
+.\.venv\Scripts\python.exe -c "from hardware.emma_hardware import list_available_ports; print(list_available_ports())"
+
+# Install Arduino AVR core and Servo library (once per PC)
+& "C:\Program Files\Arduino IDE\resources\app\lib\backend\resources\arduino-cli.exe" core install arduino:avr
+& "C:\Program Files\Arduino IDE\resources\app\lib\backend\resources\arduino-cli.exe" lib install Servo
+
+# Compile & upload firmware (REQUIRED for 3D bullet, crack, hands-up, RPS icons & 6 activity animations; close Serial Monitor / EMMA app first)
+& "C:\Program Files\Arduino IDE\resources\app\lib\backend\resources\arduino-cli.exe" compile --upload --fqbn arduino:avr:uno -p COM3 --libraries "$env:LOCALAPPDATA\Arduino15\libraries" "arduino\emma_arduino"
+
+# (Only if clone uses 57600 old bootloader)
+& "C:\Program Files\Arduino IDE\resources\app\lib\backend\resources\arduino-cli.exe" compile --upload --fqbn arduino:avr:nano:cpu=atmega328old -p COM3 --libraries "$env:LOCALAPPDATA\Arduino15\libraries" "arduino\emma_arduino"
+
+# Raw PING -> PONG check (must print READY:EMMA_ARDUINO_V1 and PONG)
+.\.venv\Scripts\python.exe -c "import time, serial; s = serial.Serial('COM3', 115200, timeout=2); time.sleep(2.5); print('Boot:', s.read_all()); s.write(b'PING\n'); print('Reply:', s.readline()); s.close()"
+
+
+3. INDIVIDUAL COMPONENT DEBUG COMMANDS
+--------------------------------------
+
+# Run full automated test suite (no hardware required)
+.\.venv\Scripts\python.exe -m pytest tests -v
+
+# Test a single servo motor safely on one pin (e.g. pin 9, 10, or 11)
+.\.venv\Scripts\python.exe -m tests.test_servo_controller --port COM3 --pin 9 --min-angle 70 --max-angle 110 --neutral 90 --delta 15
+
+# Scan OLED I2C bus & run standalone display test
+.\.venv\Scripts\python.exe -m tests.test_display_controller --port COM3 --scan
+.\.venv\Scripts\python.exe -m tests.test_display_controller --port COM3 --addr 0x3C
+
+# Showcase ALL 20 OLED expressions & animations (~50 seconds)
+.\.venv\Scripts\python.exe -c "import time; from config.settings import load_settings; from emma_main import setup_hardware_dispatcher; disp=setup_hardware_dispatcher(load_settings(), enable_hardware=True); d=disp.display_controller; exprs=('NORMAL','HAPPY','CURIOUS','LISTENING','THINKING','ALERT','CONFUSED','SLEEP','HANDS_UP','BULLET','CRACK','RPS_ROCK','RPS_PAPER','RPS_SCISSORS','EXERCISE','TEA_TIME','READING','EATING','PAINTING','WATCH_TV'); [ (d.set_face_expression(e, force=True), d.update_field('MODE', e[:14]), print('OLED:', e), time.sleep(2.5)) for e in exprs ]; d.set_face_expression('NORMAL', force=True); d.trigger_blink(); d.update_field('MODE', 'READY'); time.sleep(1.0); disp.hardware.disconnect()"
+
+# Raw HC-SR04 ultrasonic reading (TRIG=6, ECHO=7)
+.\.venv\Scripts\python.exe -c "from config.settings import load_settings; from hardware.emma_hardware import EmmaHardware; from hardware.sensor_controller import SensorController; s = load_settings(); hw = EmmaHardware(settings=s); hw.connect(); hw.ping(); sen = SensorController(hardware=hw, settings=s); sen.initialize_ultrasonic(); print('Raw:', hw.send_command('READ_DISTANCE')); hw.disconnect()"
+
+# Check PyAudio, microphone & speaker TTS
+.\.venv\Scripts\python.exe -c "import pyaudio; from voice.emma_voice import EmmaVoice; v = EmmaVoice(); print('PyAudio:', pyaudio.__version__, '| Mic:', v.is_microphone_available()); v.speak('Voice check ready')"
+
+# Manage local face profiles (vision/known_faces/)
+.\.venv\Scripts\python.exe -m vision.face_recognition list
+.\.venv\Scripts\python.exe -m vision.face_recognition register "Person Name" --auto
+.\.venv\Scripts\python.exe -m vision.face_recognition delete "Person Name"
+
+
+4. FULL SYSTEM HEALTH CHECK
+---------------------------
+
+# Check Config + Memory + Voice + Vision + Arduino + 3 Servos + Ultrasonic + OLED
+.\.venv\Scripts\python.exe emma_main.py --check --enable-hardware
+
+# Same check + live webcam snapshot
+.\.venv\Scripts\python.exe emma_main.py --check --enable-hardware --enable-vision
+
+
+5. RUN EMMA (MAIN APPLICATION)
+------------------------------
+
+# Full Voice Mode (Hardware + Vision + OLED Eyes + Auto Ultrasonic)
+.\.venv\Scripts\python.exe emma_main.py --enable-hardware --enable-vision --auto-sensor --mode voice
+
+# Text Mode (Keyboard input + TTS voice reply — best for quick testing)
+.\.venv\Scripts\python.exe emma_main.py --enable-hardware --enable-vision --auto-sensor --mode text
+
+# Auto Mode (Microphone with keyboard fallback)
+.\.venv\Scripts\python.exe emma_main.py --enable-hardware --enable-vision --auto-sensor --mode auto
+
+# Camera Wave & Finger-Gun Gesture Mode (wave -> waves back, sharp upward flick -> 3D bullet + crack)
+.\.venv\Scripts\python.exe emma_main.py --enable-hardware --gesture-vision
+
+
+6. INTERACTIVE VOICE / TEXT COMMANDS INSIDE EMMA
+------------------------------------------------
+
+Head (D9, 180 deg + OLED Eye Gaze):
+  look left, look right, look straight, look center, turn left, turn right,
+  left dekho, right dekho, seedha dekho, samne dekho
+
+Hands, Waves & Servo Recovery (D10 / D11, 360 deg Timed Pulse):
+  wave left hand, raise left hand, move left hand, left hath upar karo
+  wave right hand, raise right hand, move right hand, right haath upar karo
+  wave hello, wave hi, say hello, hath hilao, wave karo
+  wave both hands, wave hand both, dono hath hilao
+  return to neutral, reset servos, center yourself, wapas aao
+  initialize servos / reconnect servos / servos initialize karo
+
+EMO "Hands Up!" + 3D Gun Shoot & Screen Crack Gag (Two-Step):
+  1) hands up / put your hands up / dono hath upar karo   (raises both hands + HANDS_UP OLED & WAITS)
+  2) bang / shoot / pew / fire / dishoom                  (confirms shot -> 3D zooming bullet -> cracked OLED + head recoil -> lowers hands)
+  (Optional cancel while waiting: hands down / lower hands / normal face)
+  (Standalone shoot without hands up: bang / shoot / pew)
+
+OLED Activity Animations (Screen-Only, Triggered Only When Said):
+  do exercise / workout / kasrat karo    (lifting dumbbell animation)
+  tea time / coffee time / chai piyo     (steaming cup animation)
+  read newspaper / reading time          (open newspaper animation)
+  eat lunch / lunch time / khana khao    (noodle bowl & chewing animation)
+  painting / draw something              (easel & paintbrush animation)
+  watch tv / tv time / tv dekho          (flickering retro TV animation)
+  normal face / stop animation           (return to normal blinking eyes)
+
+Games:
+  play stone paper scissors / rock paper scissors / patthar kagaz kainchi
+    -> Say "stone" (or "rock"), "paper", or "scissors" (or "stop game" to quit)
+    -> Shows pumping fist & Stone / Paper / Scissors hand icons on OLED + score
+  play reflex game / quick draw          (HC-SR04 beep countdown reaction timer in ms)
+  play quiz / play trivia quiz           (3-question spoken quiz with score)
+  play a game / game khelte hain         (asks which game to launch)
+
+Live Tracking, Camera, Routines & Face Registration:
+  copy me / follow me / track my face    (HEAD follows face in live camera, Q to quit)
+  scan room / look around                (sweeps head Left/Center/Right & reports closest object)
+  good morning / morning routine         (wakes OLED HAPPY, waves hello, reports path distance)
+  open camera / show camera              (opens live face preview & greets registered users, Q to quit)
+  Who am I? / check camera               (single snapshot face identification)
+  register my face                       (asks name + "yes" consent, auto-captures 5 samples)
+
+Ultrasonic & Status:
+  check distance / what is in front of you / distance check karo
+  check status / status / status batao
+
+Memory (Per Recognized Person) & AI Chat:
+  remember this: <fact>
+  what do you remember
+  forget this: <topic>
+  clear all memories                     (confirm with "yes" or cancel with "no")
+  (Any other speech/text goes to OpenAI chat)
+
+Stop & Exit:
+  stop / emergency stop / freeze / halt / ruko / band karo   (emergency stops all servos)
+  stop Emma / exit / quit / goodbye emma                     (sleeps OLED & exits)

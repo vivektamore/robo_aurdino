@@ -567,17 +567,37 @@ def test_hands_up_and_shoot_bullet_crack_gag_with_fallback(
     assert display is not None
     spoken: List[str] = []
 
-    reply = dispatcher.perform_hands_up_gag(include_hands_up=True, speak_fn=spoken.append)
-    assert "Hands up!" in reply
+    # Step 1: Saying "hands up" raises both hands, shows HANDS_UP on OLED, and WAITS for bang/shoot
+    wait_reply = dispatcher.enter_hands_up_stance(speak_fn=spoken.append)
+    assert "bang or shoot" in wait_reply.lower()
+    assert dispatcher._awaiting_shoot_trigger is True
     assert any("Hands up!" in msg for msg in spoken)
     assert "DISPLAY_FACE HANDS_UP" in port.sent_commands
+    assert "DISPLAY_FACE BULLET" not in port.sent_commands
+    assert "DISPLAY_FACE CRACK" not in port.sent_commands
+    assert any(cmd.startswith("SERVO_MOVE LEFT_HAND 125") for cmd in port.sent_commands)
+    assert any(cmd.startswith("SERVO_MOVE RIGHT_HAND 60") for cmd in port.sent_commands)
+
+    # Step 2: Confirming "bang" / "shoot" triggers 3D BULLET -> CRACK -> HAPPY & lowers hands
+    shoot_confirm = dispatcher.handle_user_input("bang")
+    assert shoot_confirm is not None and "Hands up!" in shoot_confirm
+    assert dispatcher._awaiting_shoot_trigger is False
     assert "DISPLAY_FACE BULLET" in port.sent_commands
     assert "DISPLAY_FACE CRACK" in port.sent_commands
     assert "DISPLAY_FACE HAPPY" in port.sent_commands
     assert "DISPLAY_BLINK" in port.sent_commands
-    assert any(cmd.startswith("SERVO_MOVE LEFT_HAND 125") for cmd in port.sent_commands)
-    assert any(cmd.startswith("SERVO_MOVE RIGHT_HAND 60") for cmd in port.sent_commands)
     assert port.servos["HEAD"]["angle"] == 90
+    assert port.servos["LEFT_HAND"]["angle"] == 85
+    assert port.servos["RIGHT_HAND"]["angle"] == 95
+
+    # Step 2b: "hands up" followed by "hands down" lowers hands cleanly without shooting
+    port.sent_commands.clear()
+    dispatcher.handle_user_input("hands up")
+    assert dispatcher._awaiting_shoot_trigger is True
+    down_reply = dispatcher.handle_user_input("hands down")
+    assert down_reply is not None and "Lowered hands" in down_reply
+    assert dispatcher._awaiting_shoot_trigger is False
+    assert "DISPLAY_FACE BULLET" not in port.sent_commands
 
     # Legacy un-reflashed firmware fallback: rejects HANDS_UP/BULLET/CRACK -> uses ALERT/CONFUSED
     orig_send = dispatcher.hardware.send_command  # type: ignore[union-attr]
