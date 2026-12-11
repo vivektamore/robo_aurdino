@@ -130,10 +130,13 @@ OLED Activity Animations (Screen-Only, Triggered Only When Said):
   watch tv / tv time / tv dekho          (flickering retro TV animation)
   normal face / stop animation           (return to normal blinking eyes)
 
-Sing & Dance Mode (Cute Childish Robot Voice + OLED MUSIC Notes + Safe Dance):
-  sing for me / any song can sing for me / sing a song / play music / dance and sing
-  sing <any song/style>                  (e.g. sing happy birthday, sing twinkle twinkle, sing a funny rap, sing a song about rain)
-  gana sunao / koi bhi gana sunao / gana gao / dance karo
+Sing, Real Songs (MP3/YouTube) & Dance Mode:
+  sing for me / any song can sing for me / sing happy birthday / sing twinkle twinkle
+  sing <any topic/style>                 (AI 4-line song sung with melody notes + beat + dance)
+  play <song name> song                  (plays matching MP3/WAV in EMMA_AI_ROBOT/songs/, or opens YouTube + dances!)
+  play <song name> on youtube            (opens & plays on YouTube + OLED MUSIC + dance!)
+  stop music / stop song                 (stops local MP3/WAV playback anytime; emergency 'stop' stops everything)
+  gana sunao / koi bhi song sunao / dance karo
   (.env voice tuning: VOICE_STYLE=robo_child, VOICE_PITCH_FACTOR=1.28; set VOICE_STYLE=standard for plain TTS)
 
 Games:

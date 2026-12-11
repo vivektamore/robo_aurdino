@@ -764,6 +764,20 @@ def test_sing_song_intent_music_oled_safe_dance_and_obstacle_guard() -> None:
     assert sing_calls[0][1] == "rap"
     assert "Beep on the beat" in rap_reply
 
+    # OpenAI copyrighted refusal must fall back cleanly rather than singing an apology
+    class RefusalBrain:
+        def ask(self, prompt: str) -> str:
+            return "I'm sorry, I cannot reproduce copyrighted song lyrics."
+
+    ref_port = FakePhase9SerialPort()
+    ref_disp, _ = _make_3servo_setup(port=ref_port)
+    ref_reply = ref_disp.perform_sing_and_dance(
+        user_text="sing shape of you",
+        brain=RefusalBrain(),
+    )
+    assert "copyright" not in ref_reply.lower()
+    assert "sorry" not in ref_reply.lower()
+
     # Critical proximity (<10cm) still sings + shows MUSIC face but freezes all servos
     port_crit = FakePhase9SerialPort(distance_reply=b"OK:DISTANCE:6.0\n")
     disp_crit, _ = _make_3servo_setup(port=port_crit)
@@ -779,3 +793,65 @@ def test_sing_song_intent_music_oled_safe_dance_and_obstacle_guard() -> None:
     # Ultrasonic obstacle safety overrides OLED face with ALERT and blocks all servos
     assert "DISPLAY_FACE ALERT" in port_crit.sent_commands
     assert not any(c.startswith("SERVO_MOVE") for c in port_crit.sent_commands)
+
+
+def test_local_songs_folder_and_youtube_playback_with_stop_music(tmp_path) -> None:
+    from pathlib import Path
+    from gestures.emma_gestures import recognize_voice_intent
+    from voice.music_player import build_youtube_search_url, extract_song_query, find_matching_song
+
+    stop_intent = recognize_voice_intent("stop music")
+    assert stop_intent is not None and stop_intent.intent == "STOP_MUSIC"
+    yt_intent = recognize_voice_intent("play believer on youtube")
+    assert yt_intent is not None and yt_intent.intent == "SING_SONG"
+    assert extract_song_query("play believer on youtube") == "believer"
+    assert "believer" in build_youtube_search_url("believer")
+
+    # Local songs/ MP3 matching
+    songs_dir = tmp_path / "songs"
+    songs_dir.mkdir()
+    kesariya_file = songs_dir / "kesariya_remix.mp3"
+    kesariya_file.write_bytes(b"ID3dummy")
+    assert find_matching_song("play kesariya song", songs_dir=songs_dir) == kesariya_file
+
+    class FakeAudioPlayer:
+        def __init__(self) -> None:
+            self.played: List[Path] = []
+            self.stopped = 0
+
+        def play_file(self, file_path: Path):
+            self.played.append(file_path)
+            return True, f"Playing '{file_path.stem}'."
+
+        def stop(self) -> bool:
+            self.stopped += 1
+            return True
+
+    fake_player = FakeAudioPlayer()
+    opened_urls: List[str] = []
+    port = FakePhase9SerialPort()
+    disp, _ = _make_3servo_setup(port=port)
+    disp.songs_dir = songs_dir
+    disp.music_player = fake_player  # type: ignore[assignment]
+    disp._youtube_opener_fn = opened_urls.append
+    disp._youtube_resolver_fn = lambda q: f"https://www.youtube.com/watch?v=dQw4w9WgXcQ&q={q}"
+
+    local_reply = disp.perform_sing_and_dance(user_text="play kesariya song")
+    assert fake_player.played == [kesariya_file]
+    assert "kesariya_remix" in local_reply
+    assert "DISPLAY_FACE MUSIC" in port.sent_commands
+    assert any(c.startswith("SERVO_MOVE") for c in port.sent_commands)
+
+    stop_reply = disp.handle_user_input("stop music")
+    assert stop_reply == "Music stopped."
+    assert fake_player.stopped == 1
+
+    # No local file match for "shape of you" -> opens YouTube and dances
+    yt_reply = disp.perform_sing_and_dance(user_text="play shape of you song")
+    assert len(opened_urls) == 1
+    assert "shape of you" in opened_urls[0]
+    assert "youtube" in yt_reply.lower()
+
+    # Emergency STOP also halts any playing music immediately
+    disp.emergency_stop()
+    assert fake_player.stopped == 2

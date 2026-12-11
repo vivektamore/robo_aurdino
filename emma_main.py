@@ -17,6 +17,7 @@ Runs a safe modular loop:
 from __future__ import annotations
 
 import argparse
+from pathlib import Path
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
@@ -77,6 +78,12 @@ from voice.emma_voice import (
     is_exit_command,
     play_sound_effect,
 )
+from voice.music_player import (
+    LocalAudioPlayer,
+    extract_song_query,
+    find_matching_song,
+    play_youtube_song,
+)
 
 
 class EmmaCommandDispatcher:
@@ -95,6 +102,10 @@ class EmmaCommandDispatcher:
         camera_index: int = 0,
         snapshot_fn: Optional[Callable[[], Dict[str, Any]]] = None,
         sleep_fn: Optional[Callable[[float], None]] = None,
+        music_player: Optional[LocalAudioPlayer] = None,
+        songs_dir: Optional[Path] = None,
+        youtube_opener_fn: Optional[Callable[[str], Any]] = None,
+        youtube_resolver_fn: Optional[Callable[[str], str]] = None,
     ) -> None:
         self.hardware = hardware
         self.servo_controller = servo_controller
@@ -115,6 +126,12 @@ class EmmaCommandDispatcher:
             if sleep_fn is not None
             else (getattr(servo_controller, "_sleep_fn", None) or time.sleep)
         )
+        self.songs_dir: Optional[Path] = songs_dir
+        self.music_player: LocalAudioPlayer = (
+            music_player if music_player is not None else LocalAudioPlayer(songs_dir=songs_dir)
+        )
+        self._youtube_opener_fn = youtube_opener_fn
+        self._youtube_resolver_fn = youtube_resolver_fn
         self.last_recognized_names: List[str] = []
         self._obstacle_blocked: bool = False
         self._obstacle_block_reason: str = ""
@@ -143,7 +160,8 @@ class EmmaCommandDispatcher:
             pass
 
     def emergency_stop(self) -> str:
-        """Immediately halt all servos if hardware is connected."""
+        """Immediately halt all servos and any playing music."""
+        self.music_player.stop()
         self.emotion.set_emotion("alert", "Emergency STOP triggered")
         self.face_engine.set_voice_state("STOP", emotion="alert", sync_now=False)
         if self.movement_controller is not None and self._is_connected():
@@ -218,6 +236,13 @@ class EmmaCommandDispatcher:
 
         if intent_name == "SHOOT_GAG":
             return self.fire_shoot_gag(speak_fn=None)
+
+        if intent_name == "STOP_MUSIC":
+            stopped = self.music_player.stop()
+            self.face_engine.clear_activity(sync_now=False)
+            self.face_engine.set_voice_state("WAITING", emotion=self.emotion.current_emotion, sync_now=False)
+            self._safe_update_display(operating_mode="READY")
+            return "Music stopped." if stopped else "No local music was playing right now."
 
         if intent_name == "SING_SONG":
             return self.perform_sing_and_dance(user_text="", speak_fn=None, brain=None)
@@ -1207,6 +1232,75 @@ class EmmaCommandDispatcher:
             except (ServoControllerError, ArduinoHardwareError):
                 can_dance = False
 
+        def _run_dance_beats(beats: int = 1) -> None:
+            if not can_dance or self.movement_controller is None:
+                return
+            try:
+                self.movement_controller.dance_routine(beats=beats)
+            except (
+                MovementConflictError,
+                ServoEmergencyStopError,
+                ServoTimeoutError,
+                ServoControllerError,
+                ArduinoHardwareError,
+            ):
+                pass
+
+        lowered = user_text.strip().lower()
+        song_query = extract_song_query(user_text)
+        wants_youtube = "youtube" in lowered
+        wants_play = lowered.startswith("play ") or " local song" in lowered or " my song" in lowered or " bajao" in lowered
+
+        # Option 1 & 2: Local MP3/WAV from songs/ OR YouTube playback for real songs
+        if not emergency_active and (wants_youtube or wants_play):
+            matched_local = (
+                None
+                if wants_youtube
+                else find_matching_song(user_text, songs_dir=self.songs_dir)
+            )
+            if matched_local is not None:
+                self.emotion.set_emotion("happy", f"Playing {matched_local.stem}")
+                self.face_engine.set_activity("MUSIC", duration_seconds=30.0, sync_now=False)
+                self._safe_update_display(operating_mode="MP3_PLAY")
+                ok, play_msg = self.music_player.play_file(matched_local)
+                if ok:
+                    if callable(speak_fn):
+                        speak_fn(f"Playing {matched_local.stem}! Let's dance!")
+                    _run_dance_beats(beats=2)
+                    if self._obstacle_blocked:
+                        return f"{play_msg} (Keeping my hands still because an obstacle is too close.)"
+                    return f"{play_msg} Say stop music anytime to stop!"
+
+            if wants_youtube or (wants_play and song_query):
+                yt_query = song_query or "happy upbeat robot dance song"
+                self.emotion.set_emotion("happy", f"Playing {yt_query} on YouTube")
+                self.face_engine.set_activity("MUSIC", duration_seconds=25.0, sync_now=False)
+                self._safe_update_display(operating_mode="YOUTUBE")
+                opened, yt_url = play_youtube_song(
+                    yt_query,
+                    opener_fn=self._youtube_opener_fn,
+                    resolver_fn=self._youtube_resolver_fn,
+                )
+                reply = (
+                    f"Playing {yt_query} on YouTube! Let's dance!"
+                    if opened
+                    else f"Could not open browser automatically, search YouTube for: {yt_url}"
+                )
+                if callable(speak_fn):
+                    speak_fn(reply)
+                _run_dance_beats(beats=2)
+                self.face_engine.clear_activity(sync_now=False)
+                self._safe_update_display(operating_mode="READY")
+                if self._obstacle_blocked:
+                    return f"{reply} (Keeping my hands still because an obstacle is too close.)"
+                return reply
+
+            if "local" in lowered:
+                return (
+                    "Your songs folder has no audio files yet! Add MP3 or WAV files "
+                    "to EMMA_AI_ROBOT/songs, or say play a song on YouTube."
+                )
+
         builtin_songs = (
             (
                 ("birthday",),
@@ -1263,7 +1357,6 @@ class EmmaCommandDispatcher:
             ),
         )
 
-        lowered = user_text.strip().lower()
         melody_name, line1, line2 = default_songs[int(time.monotonic() * 10) % len(default_songs)]
         extra_lines: List[str] = []
         matched_builtin = False
@@ -1310,43 +1403,63 @@ class EmmaCommandDispatcher:
             try:
                 ai_song = str(
                     brain.ask(
+                        "NEVER apologize, refuse, or mention copyright.\n"
+                        "If a real song title is requested, write an original playful inspired verse instead.\n"
                         "Reply with ONLY 2 lines in this exact format (no extra words, no markdown):\n"
                         "MELODY: <one of HAPPY_POP, LULLABY, BOLLYWOOD, RAP, BIRTHDAY, TWINKLE, JINGLE>\n"
                         "LYRICS: <line 1> | <line 2> | <line 3> | <line 4>\n"
                         f"Song request: '{topic}'. Keep all 4 rhyming lines easy to sing aloud and under 34 words total."
                     )
                 ).strip()
-                lyric_text = ai_song
-                for raw_line in ai_song.splitlines():
-                    upper = raw_line.strip().upper()
-                    if upper.startswith("MELODY:"):
-                        chosen_m = upper.split(":", 1)[1].strip().lower()
-                        if chosen_m in (
-                            "happy_pop",
-                            "lullaby",
-                            "bollywood",
-                            "rap",
-                            "birthday",
-                            "twinkle",
-                            "jingle",
-                        ):
-                            melody_name = chosen_m
-                    elif upper.startswith("LYRICS:"):
-                        lyric_text = raw_line.split(":", 1)[1].strip()
-                if "|" in lyric_text:
-                    parts = [p.strip(" .!?") for p in lyric_text.split("|") if p.strip(" .!?")]
-                else:
-                    parts = [
-                        p.strip()
-                        for p in lyric_text.replace("\n", ". ").split(".")
-                        if p.strip()
-                    ]
-                if len(parts) >= 2:
-                    line1 = parts[0] + "!"
-                    line2 = parts[1] + "!"
-                    extra_lines = [p + "!" for p in parts[2:4]]
-                elif len(parts) == 1:
-                    line1 = parts[0] + "!"
+                ai_lower = ai_song.lower()
+                is_refusal = any(
+                    tok in ai_lower
+                    for tok in (
+                        "i'm sorry",
+                        "i am sorry",
+                        "copyright",
+                        "cannot reproduce",
+                        "can't provide",
+                        "unable to",
+                        "not able to",
+                    )
+                )
+                if not is_refusal:
+                    lyric_text = ai_song
+                    for raw_line in ai_song.splitlines():
+                        upper = raw_line.strip().upper()
+                        if upper.startswith("MELODY:"):
+                            chosen_m = upper.split(":", 1)[1].strip().lower()
+                            if chosen_m in (
+                                "happy_pop",
+                                "lullaby",
+                                "bollywood",
+                                "rap",
+                                "birthday",
+                                "twinkle",
+                                "jingle",
+                            ):
+                                melody_name = chosen_m
+                        elif upper.startswith("LYRICS:"):
+                            lyric_text = raw_line.split(":", 1)[1].strip()
+                    if "|" in lyric_text:
+                        parts = [
+                            p.strip(" .!?")
+                            for p in lyric_text.split("|")
+                            if p.strip(" .!?")
+                        ]
+                    else:
+                        parts = [
+                            p.strip()
+                            for p in lyric_text.replace("\n", ". ").split(".")
+                            if p.strip()
+                        ]
+                    if len(parts) >= 2:
+                        line1 = parts[0] + "!"
+                        line2 = parts[1] + "!"
+                        extra_lines = [p + "!" for p in parts[2:4]]
+                    elif len(parts) == 1:
+                        line1 = parts[0] + "!"
             except Exception:
                 pass
 
@@ -1364,32 +1477,10 @@ class EmmaCommandDispatcher:
         verse_two = " ".join(extra_lines).strip() if extra_lines else line2
 
         _deliver_verse(verse_one)
-
-        if can_dance and self.movement_controller is not None:
-            try:
-                self.movement_controller.dance_routine(beats=1)
-            except (
-                MovementConflictError,
-                ServoEmergencyStopError,
-                ServoTimeoutError,
-                ServoControllerError,
-                ArduinoHardwareError,
-            ):
-                pass
+        _run_dance_beats(beats=1)
 
         _deliver_verse(verse_two)
-
-        if can_dance and self.movement_controller is not None:
-            try:
-                self.movement_controller.dance_routine(beats=1)
-            except (
-                MovementConflictError,
-                ServoEmergencyStopError,
-                ServoTimeoutError,
-                ServoControllerError,
-                ArduinoHardwareError,
-            ):
-                pass
+        _run_dance_beats(beats=1)
 
         all_lyrics = " ".join([line1, line2, *extra_lines]).strip()
         self.face_engine.clear_activity(sync_now=False)

@@ -44,6 +44,7 @@ ALLOWED_VOICE_INTENTS = frozenset(
         "ACTIVITY_EATING",
         "ACTIVITY_PAINTING",
         "ACTIVITY_TV",
+        "STOP_MUSIC",
         "SING_SONG",
         "NORMAL_FACE",
     }
@@ -338,11 +339,19 @@ _INTENT_PATTERNS = (
         ),
     ),
     (
+        "STOP_MUSIC",
+        (
+            r"^(?:stop|pause)\s+(?:the\s+)?(?:song|songs|music|audio|track)$",
+            r"^(?:gana|gaana|song|music)\s+(?:band|roko|pause)\s+karo$",
+        ),
+    ),
+    (
         "SING_SONG",
         (
             r"^(?:(?:please\s+|can\s+you\s+|will\s+you\s+|i\s+want\s+you\s+to\s+))?sing\b.*$",
             r"^(?:any|some|another|one\s+more|new)\s+song\b.*$",
-            r"^(?:please\s+)?play(?:\s+me)?\s+(?:a\s+|any\s+|some\s+|another\s+|.+?\s+)?(?:song|music)\b.*$",
+            r"^(?:please\s+)?play(?:\s+me)?\s+(?:a\s+|any\s+|some\s+|another\s+|.+?\s+)?(?:song|songs|music)(?:\s+on\s+youtube)?\b.*$",
+            r"^(?:please\s+)?(?:play\s+.+?\s+on\s+youtube|youtube\s+.+|open\s+youtube\s+.+)$",
             r"^dance(?:\s+for\s+me|\s+and\s+sing)?$",
             r"^(?:koi\s+bhi\s+|ek\s+|aur\s+)?(?:gana|gaana|song|music)\s+(?:gao|gaao|sunao|sunaao|bajao|play\s+karo)\b.*$",
             r"^(?:nach\s+ke\s+dikhao|dance\s+karo)$",
