@@ -11,6 +11,7 @@ from voice.emma_voice import (
     is_exit_command,
     normalize_command,
     transform_pcm_to_robo_child,
+    transform_pcm_to_singing,
 )
 
 
@@ -170,3 +171,28 @@ def test_transform_pcm_to_robo_child_shifts_pitch_and_preserves_int16() -> None:
     # Pitching up by 1.28x compresses waveform duration cleanly (~78% length)
     assert 0 < len(transformed) < len(sine)
     assert int(np.max(np.abs(transformed))) > 1000
+
+
+def test_transform_pcm_to_singing_and_voice_sing_melody() -> None:
+    import numpy as np
+
+    sr = 22050
+    t = np.linspace(0.0, 0.8, int(sr * 0.8), endpoint=False, dtype=np.float32)
+    voice_wave = (np.sin(2.0 * np.pi * 240.0 * t) * 10000.0).astype(np.int16)
+
+    sung = transform_pcm_to_singing(
+        voice_wave,
+        sample_rate=sr,
+        melody_name="birthday",
+        base_pitch=1.24,
+        add_backing=True,
+    )
+    assert sung.dtype == np.int16
+    # Rhythm + backing tail extends cleanly past voice end without distortion
+    assert len(sung) > len(voice_wave)
+    assert int(np.max(np.abs(sung))) > 2000
+
+    fake_tts = FakeTTSEngine()
+    v = EmmaVoice(tts_engine=fake_tts, print_fn=lambda _: None)
+    assert v.sing("Happy birthday to you!", melody_name="birthday") is True
+    assert fake_tts.spoken == ["Happy birthday to you!"]

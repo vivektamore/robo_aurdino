@@ -1178,6 +1178,7 @@ class EmmaCommandDispatcher:
         user_text: str = "",
         speak_fn: Optional[Callable[[str], Any]] = None,
         brain: Any = None,
+        sing_fn: Optional[Callable[..., Any]] = None,
     ) -> str:
         """Play music chimes, show OLED MUSIC face, sing lyrics, and dance safely."""
         if (
@@ -1209,45 +1210,68 @@ class EmmaCommandDispatcher:
         builtin_songs = (
             (
                 ("birthday",),
+                "birthday",
                 "Happy birthday to you, happy birthday to you!",
                 "Happy birthday dear friend, may all your wishes come true!",
             ),
             (
-                ("twinkle", "star", "lullaby"),
+                ("twinkle", "star"),
+                "twinkle",
                 "Twinkle twinkle little star, how I wonder what you are!",
                 "Up above the world so high, like a diamond in the sky!",
             ),
             (
+                ("lullaby", "sleep"),
+                "lullaby",
+                "Hush little friend, close your eyes tonight!",
+                "Dream of silver stars shining soft and bright!",
+            ),
+            (
                 ("jingle", "christmas"),
+                "jingle",
                 "Jingle bells, jingle bells, jingle all the way!",
                 "Oh what fun it is to dance and sing with EMMA today!",
             ),
             (
+                ("rap", "hip hop", "beatbox"),
+                "rap",
+                "Yo beep boop, EMMA on the mic, spinning gears with delight!",
+                "Hands go left, hands go right, dancing through the night!",
+            ),
+            (
                 ("hindi", "bollywood", "gana", "gaana"),
+                "bollywood",
                 "Sa re ga ma pa dha ni sa, naach ke gaye EMMA yahan!",
                 "Chhota sa robot pyara sa yaar, gaana sunaye baar baar!",
             ),
         )
         default_songs = (
             (
-                "La la la, beep boop bee! I am EMMA dancing happily!",
-                "Twinkle twinkle little star, I love to dance right where you are!",
+                "happy_pop",
+                "La la la, beep boop bee, I am EMMA dancing happily!",
+                "Do re mi fa so la ti, tiny robot singing just for thee!",
             ),
             (
-                "Beep boop bop, tap my feet! EMMA loves a happy beat!",
+                "twinkle",
+                "Beep boop bop, tap my feet, EMMA loves a happy beat!",
                 "Wave my hands left and right, singing songs with pure delight!",
             ),
             (
-                "Do re mi fa so la ti, tiny robot full of glee!",
-                "Spin my gears and smile so wide, dancing right here by your side!",
+                "bollywood",
+                "Sa re ga ma, la la la, spinning gears and smiling ah!",
+                "Spin around and clap your hands, EMMA's favorite robot dance!",
             ),
         )
 
         lowered = user_text.strip().lower()
-        line1, line2 = default_songs[int(time.monotonic() * 10) % len(default_songs)]
-        for keywords, k_line1, k_line2 in builtin_songs:
+        melody_name, line1, line2 = default_songs[int(time.monotonic() * 10) % len(default_songs)]
+        extra_lines: List[str] = []
+        matched_builtin = False
+        for keywords, k_melody, k_line1, k_line2 in builtin_songs:
             if any(kw in lowered for kw in keywords):
+                melody_name = k_melody
                 line1, line2 = k_line1, k_line2
+                matched_builtin = True
                 break
 
         generic_phrases = {
@@ -1269,38 +1293,77 @@ class EmmaCommandDispatcher:
             "gana gao",
             "gana sunao",
             "koi bhi gana sunao",
+            "another song",
+            "one more song",
             "dance karo",
         }
         topic = ""
         if "about " in lowered:
             topic = user_text.strip()[lowered.index("about ") + len("about "):].strip(" ?!.")
         elif lowered not in generic_phrases:
-            topic = user_text.strip(" ?!.")
+            if not matched_builtin or any(
+                prep in lowered for prep in (" to ", " for ", " in ", " style", " remix")
+            ):
+                topic = user_text.strip(" ?!.")
 
         if topic and brain is not None and callable(getattr(brain, "ask", None)):
             try:
                 ai_song = str(
                     brain.ask(
-                        f"Sing a cheerful, cute 2-sentence singing verse for this request: '{topic}'. "
-                        "Keep it under 26 words total, playful and rhythmic, with no emojis or markdown."
+                        "Reply with ONLY 2 lines in this exact format (no extra words, no markdown):\n"
+                        "MELODY: <one of HAPPY_POP, LULLABY, BOLLYWOOD, RAP, BIRTHDAY, TWINKLE, JINGLE>\n"
+                        "LYRICS: <line 1> | <line 2> | <line 3> | <line 4>\n"
+                        f"Song request: '{topic}'. Keep all 4 rhyming lines easy to sing aloud and under 34 words total."
                     )
                 ).strip()
-                parts = [p.strip() for p in ai_song.replace("\n", ". ").split(".") if p.strip()]
+                lyric_text = ai_song
+                for raw_line in ai_song.splitlines():
+                    upper = raw_line.strip().upper()
+                    if upper.startswith("MELODY:"):
+                        chosen_m = upper.split(":", 1)[1].strip().lower()
+                        if chosen_m in (
+                            "happy_pop",
+                            "lullaby",
+                            "bollywood",
+                            "rap",
+                            "birthday",
+                            "twinkle",
+                            "jingle",
+                        ):
+                            melody_name = chosen_m
+                    elif upper.startswith("LYRICS:"):
+                        lyric_text = raw_line.split(":", 1)[1].strip()
+                if "|" in lyric_text:
+                    parts = [p.strip(" .!?") for p in lyric_text.split("|") if p.strip(" .!?")]
+                else:
+                    parts = [
+                        p.strip()
+                        for p in lyric_text.replace("\n", ". ").split(".")
+                        if p.strip()
+                    ]
                 if len(parts) >= 2:
                     line1 = parts[0] + "!"
                     line2 = parts[1] + "!"
+                    extra_lines = [p + "!" for p in parts[2:4]]
                 elif len(parts) == 1:
                     line1 = parts[0] + "!"
             except Exception:
                 pass
 
         self.emotion.set_emotion("happy", "Singing and dancing")
-        self.face_engine.set_activity("MUSIC", duration_seconds=16.0, sync_now=False)
+        self.face_engine.set_activity("MUSIC", duration_seconds=22.0, sync_now=False)
         self._safe_update_display(operating_mode="SINGING!")
 
-        play_sound_effect("sing_melody")
-        if callable(speak_fn):
-            speak_fn(line1)
+        def _deliver_verse(verse_text: str) -> None:
+            if callable(sing_fn):
+                sing_fn(verse_text, melody_name=melody_name)
+            elif callable(speak_fn):
+                speak_fn(verse_text)
+
+        verse_one = f"{line1} {line2}".strip() if extra_lines else line1
+        verse_two = " ".join(extra_lines).strip() if extra_lines else line2
+
+        _deliver_verse(verse_one)
 
         if can_dance and self.movement_controller is not None:
             try:
@@ -1314,9 +1377,7 @@ class EmmaCommandDispatcher:
             ):
                 pass
 
-        play_sound_effect("sing_verse")
-        if callable(speak_fn):
-            speak_fn(line2)
+        _deliver_verse(verse_two)
 
         if can_dance and self.movement_controller is not None:
             try:
@@ -1330,15 +1391,16 @@ class EmmaCommandDispatcher:
             ):
                 pass
 
+        all_lyrics = " ".join([line1, line2, *extra_lines]).strip()
         self.face_engine.clear_activity(sync_now=False)
         self.face_engine.set_voice_state("HELLO", emotion="happy", sync_now=False)
         self._safe_update_display(operating_mode="READY")
 
         if self._obstacle_blocked:
-            return f"{line1} {line2} (Keeping my hands still because an obstacle is too close.)"
+            return f"{all_lyrics} (Keeping my hands still because an obstacle is too close.)"
         if emergency_active:
-            return f"{line1} {line2} (Keeping my hands still because emergency stop is active.)"
-        return f"{line1} {line2}"
+            return f"{all_lyrics} (Keeping my hands still because emergency stop is active.)"
+        return all_lyrics
 
     def handle_user_input(self, user_text: str) -> Optional[str]:
         """Return a handled hardware/status response, or None for normal AI chat."""
@@ -1790,6 +1852,7 @@ def run_conversation_loop(
                 user_text=user_text,
                 speak_fn=voice.speak,
                 brain=brain,
+                sing_fn=getattr(voice, "sing", None),
             )
             active_dispatcher.face_engine.set_voice_state(
                 "WAITING", emotion=active_dispatcher.emotion.current_emotion

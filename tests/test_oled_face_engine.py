@@ -743,6 +743,27 @@ def test_sing_song_intent_music_oled_safe_dance_and_obstacle_guard() -> None:
         dispatcher.hardware.send_command = orig_send  # type: ignore[method-assign,union-attr]
     assert "DISPLAY_FACE HAPPY" in port.sent_commands
 
+    # Custom 4-line OpenAI MELODY + LYRICS song uses matched melody preset via sing_fn
+    sing_calls: List[tuple[str, str]] = []
+
+    class FakeStructuredSongBrain:
+        def ask(self, prompt: str) -> str:
+            return (
+                "MELODY: RAP\n"
+                "LYRICS: Beep on the beat | Dance on my feet | Spinning around | Best robot in town"
+            )
+
+    rap_port = FakePhase9SerialPort()
+    rap_disp, _ = _make_3servo_setup(port=rap_port)
+    rap_reply = rap_disp.perform_sing_and_dance(
+        user_text="sing a rap about school",
+        brain=FakeStructuredSongBrain(),
+        sing_fn=lambda text, melody_name="happy_pop": sing_calls.append((text, melody_name)),
+    )
+    assert len(sing_calls) == 2
+    assert sing_calls[0][1] == "rap"
+    assert "Beep on the beat" in rap_reply
+
     # Critical proximity (<10cm) still sings + shows MUSIC face but freezes all servos
     port_crit = FakePhase9SerialPort(distance_reply=b"OK:DISTANCE:6.0\n")
     disp_crit, _ = _make_3servo_setup(port=port_crit)

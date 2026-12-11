@@ -88,6 +88,261 @@ def transform_pcm_to_robo_child(
     return clipped.astype(np.int16)
 
 
+MELODY_PRESETS: dict[str, tuple[float, tuple[int, ...]]] = {
+    "happy_pop": (118.0, (0, 4, 7, 9, 7, 4, 5, 9, 7, 4, 2, 0)),
+    "birthday": (104.0, (0, 0, 2, 0, 5, 4, 0, 0, 2, 0, 7, 5)),
+    "twinkle": (102.0, (0, 0, 7, 7, 9, 9, 7, 5, 5, 4, 4, 2, 2, 0)),
+    "jingle": (124.0, (4, 4, 4, 4, 4, 4, 4, 7, 0, 2, 4, 4)),
+    "bollywood": (116.0, (0, 2, 4, 7, 9, 12, 9, 7, 4, 2, 0)),
+    "lullaby": (84.0, (4, 7, 4, 7, 4, 7, 9, 7, 5, 2)),
+    "rap": (105.0, (0, 0, 3, 0, 0, 5, 3, 0)),
+}
+
+
+def _pitch_shift_preserve_duration(
+    segment: np.ndarray,
+    sample_rate: int,
+    pitch_ratio: float,
+) -> np.ndarray:
+    """Time-preserving pitch shift via Hann-windowed OLA + resampling."""
+    n = len(segment)
+    if n < 32 or abs(pitch_ratio - 1.0) <= 1e-3:
+        return segment.astype(np.float32)
+
+    ratio = max(0.75, min(1.85, float(pitch_ratio)))
+    win = min(640, max(128, (n // 4) * 2))
+    hop_in = max(32, win // 4)
+    hop_out = max(16, int(round(hop_in * ratio)))
+    if n <= win:
+        new_len = max(8, int(round(n / ratio)))
+        resamp = np.interp(
+            np.linspace(0.0, float(n - 1), num=new_len, dtype=np.float32),
+            np.arange(n, dtype=np.float32),
+            segment.astype(np.float32),
+        )
+        return np.interp(
+            np.linspace(0.0, float(len(resamp) - 1), num=n, dtype=np.float32),
+            np.arange(len(resamp), dtype=np.float32),
+            resamp,
+        ).astype(np.float32)
+
+    hann = np.hanning(win).astype(np.float32)
+    n_frames = (n - win) // hop_in + 1
+    out_len = (n_frames - 1) * hop_out + win
+    stretched = np.zeros(out_len, dtype=np.float32)
+    norm = np.zeros(out_len, dtype=np.float32)
+    src = segment.astype(np.float32)
+    hann_sq = hann * hann
+    for idx in range(n_frames):
+        i_in = idx * hop_in
+        i_out = idx * hop_out
+        stretched[i_out : i_out + win] += src[i_in : i_in + win] * hann
+        norm[i_out : i_out + win] += hann_sq
+    safe_norm = np.where(norm > 1e-4, norm, 1.0)
+    stretched = stretched / safe_norm
+
+    return np.interp(
+        np.linspace(0.0, float(len(stretched) - 1), num=n, dtype=np.float32),
+        np.arange(len(stretched), dtype=np.float32),
+        stretched,
+    ).astype(np.float32)
+
+
+def _synthesize_backing_track(
+    total_samples: int,
+    sample_rate: int,
+    semitones: tuple[int, ...],
+    bpm: float,
+    root_hz: float = 523.25,
+) -> np.ndarray:
+    """Synthesize soft EMO music-box melody + rhythmic beat pulse."""
+    if total_samples <= 0 or sample_rate <= 0:
+        return np.zeros(0, dtype=np.float32)
+
+    t = np.arange(total_samples, dtype=np.float32) / float(sample_rate)
+    notes = semitones if semitones else (0,)
+    beat_sec = 60.0 / max(60.0, min(160.0, float(bpm)))
+    note_len = max(1, total_samples // len(notes))
+
+    melody = np.zeros(total_samples, dtype=np.float32)
+    for idx, semi in enumerate(notes):
+        start = idx * note_len
+        end = total_samples if idx == len(notes) - 1 else min(total_samples, (idx + 1) * note_len)
+        if end <= start:
+            continue
+        seg_t = np.arange(end - start, dtype=np.float32) / float(sample_rate)
+        freq = float(root_hz) * (2.0 ** (float(semi) / 12.0))
+        env = np.exp(-3.6 * seg_t) * np.minimum(1.0, seg_t / 0.015)
+        tone = (
+            0.70 * np.sin(2.0 * np.pi * freq * seg_t)
+            + 0.22 * np.sin(2.0 * np.pi * (2.0 * freq) * seg_t)
+            + 0.08 * np.sin(2.0 * np.pi * (3.0 * freq) * seg_t)
+        )
+        melody[start:end] += tone * env * 4200.0
+
+    # Soft kick on main beats + crisp hat pulse on half-beats for rhythm
+    drums = np.zeros(total_samples, dtype=np.float32)
+    step_samples = max(1, int(round(sample_rate * (beat_sec / 2.0))))
+    rng = np.random.default_rng(seed=7)
+    for beat_idx, b_start in enumerate(range(0, total_samples, step_samples)):
+        if beat_idx % 2 == 0:
+            k_len = min(total_samples - b_start, int(sample_rate * 0.09))
+            kt = np.arange(k_len, dtype=np.float32) / float(sample_rate)
+            k_freq = 115.0 * np.exp(-18.0 * kt) + 46.0
+            k_env = np.exp(-26.0 * kt)
+            drums[b_start : b_start + k_len] += np.sin(2.0 * np.pi * k_freq * kt) * k_env * 3400.0
+        else:
+            h_len = min(total_samples - b_start, int(sample_rate * 0.035))
+            ht = np.arange(h_len, dtype=np.float32) / float(sample_rate)
+            hat = rng.standard_normal(h_len).astype(np.float32) * np.exp(-75.0 * ht)
+            drums[b_start : b_start + h_len] += hat * 1500.0
+
+    return melody + drums + 0.0 * t
+
+
+def transform_pcm_to_singing(
+    pcm_samples: np.ndarray,
+    sample_rate: int,
+    melody_name: str = "happy_pop",
+    base_pitch: float = 1.24,
+    add_backing: bool = True,
+) -> np.ndarray:
+    """Bend speech across musical scale intervals and mix rhythmic accompaniment."""
+    if pcm_samples.size == 0 or sample_rate <= 0:
+        return pcm_samples
+
+    mono = pcm_samples.astype(np.float32)
+    non_silent = np.where(np.abs(mono) > 120.0)[0]
+    if non_silent.size > 0:
+        pad = int(sample_rate * 0.025)
+        start = max(0, int(non_silent[0]) - pad)
+        end = min(len(mono), int(non_silent[-1]) + pad)
+        mono = mono[start:end]
+
+    preset_key = str(melody_name).strip().lower()
+    bpm, semitones = MELODY_PRESETS.get(preset_key, MELODY_PRESETS["happy_pop"])
+    total = len(mono)
+    if total < 64:
+        return transform_pcm_to_robo_child(pcm_samples, sample_rate, pitch_factor=base_pitch)
+
+    n_notes = min(len(semitones), max(4, total // max(1, int(sample_rate * 0.16))))
+    notes = semitones[:n_notes]
+    chunk_len = max(1, total // n_notes)
+    fade = min(int(sample_rate * 0.015), max(1, chunk_len // 6))
+
+    sung = np.zeros(total, dtype=np.float32)
+    for idx, semi in enumerate(notes):
+        s_idx = idx * chunk_len
+        e_idx = total if idx == n_notes - 1 else min(total, (idx + 1) * chunk_len)
+        ratio = max(0.85, min(1.75, float(base_pitch) * (2.0 ** (float(semi) / 12.0))))
+        shifted = _pitch_shift_preserve_duration(mono[s_idx:e_idx], sample_rate, ratio)
+        if len(shifted) > 2 * fade and fade > 1:
+            ramp = np.linspace(0.0, 1.0, fade, dtype=np.float32)
+            shifted[:fade] *= ramp
+            shifted[-fade:] *= (1.0 - ramp)
+        sung[s_idx:e_idx] += shifted
+
+    # Add gentle singing vibrato + cute EMO robot shimmer
+    t = np.arange(total, dtype=np.float32) / float(sample_rate)
+    vibrato = 1.0 + 0.03 * np.sin(2.0 * np.pi * 5.5 * t)
+    robo_shimmer = np.sin(2.0 * np.pi * 34.0 * t)
+    voice_mix = (sung * vibrato * 0.88) + (sung * robo_shimmer * 0.10)
+
+    tail = int(sample_rate * 0.18) if add_backing else 0
+    full_len = total + tail
+    combined = np.zeros(full_len, dtype=np.float32)
+    combined[:total] = voice_mix
+
+    if add_backing:
+        backing = _synthesize_backing_track(
+            total_samples=full_len,
+            sample_rate=sample_rate,
+            semitones=semitones,
+            bpm=bpm,
+        )
+        combined += backing * 0.72
+
+    peak = float(np.max(np.abs(combined))) if combined.size else 0.0
+    if peak > 30000.0:
+        combined *= 30000.0 / peak
+    return np.clip(np.round(combined), -32767.0, 32767.0).astype(np.int16)
+
+
+def synthesize_singing_wav(
+    text: str,
+    melody_name: str = "happy_pop",
+    base_pitch: float = 1.24,
+    volume: float = 1.0,
+) -> Optional[bytes]:
+    """Render a lyrical line via SAPI5 and transform it into musical singing WAV."""
+    try:
+        import win32com.client
+    except Exception:
+        return None
+
+    tmp = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
+    tmp_path = tmp.name
+    tmp.close()
+    try:
+        speaker = win32com.client.Dispatch("SAPI.SpVoice")
+        try:
+            voices = speaker.GetVoices()
+            for idx in range(voices.Count):
+                v = voices.Item(idx)
+                desc = str(v.GetDescription()).lower()
+                if any(tok in desc for tok in ("zira", "hazel", "eva", "heera", "female")):
+                    speaker.Voice = v
+                    break
+        except Exception:
+            pass
+
+        speaker.Rate = -2
+        speaker.Volume = max(0, min(100, int(round(float(volume) * 100.0))))
+
+        stream = win32com.client.Dispatch("SAPI.SpFileStream")
+        stream.Open(tmp_path, 3)
+        try:
+            speaker.AudioOutputStream = stream
+            speaker.Speak(text)
+        finally:
+            stream.Close()
+
+        with wave.open(tmp_path, "rb") as wf:
+            n_channels = wf.getnchannels()
+            sampwidth = wf.getsampwidth()
+            framerate = wf.getframerate()
+            raw_frames = wf.readframes(wf.getnframes())
+
+        if sampwidth != 2 or not raw_frames:
+            return None
+
+        arr = np.frombuffer(raw_frames, dtype=np.int16)
+        if n_channels > 1:
+            arr = arr[::n_channels]
+
+        sung_pcm = transform_pcm_to_singing(
+            arr,
+            sample_rate=framerate,
+            melody_name=melody_name,
+            base_pitch=base_pitch,
+            add_backing=True,
+        )
+        out_buf = io.BytesIO()
+        with wave.open(out_buf, "wb") as out_wf:
+            out_wf.setnchannels(1)
+            out_wf.setsampwidth(2)
+            out_wf.setframerate(framerate)
+            out_wf.writeframes(sung_pcm.tobytes())
+        return out_buf.getvalue()
+    except Exception:
+        return None
+    finally:
+        try:
+            os.remove(tmp_path)
+        except OSError:
+            pass
+
+
 def synthesize_robo_child_wav(
     text: str,
     pitch_factor: float = 1.28,
@@ -313,6 +568,56 @@ class EmmaVoice:
         except Exception as exc:
             self._print_fn(
                 f"[Voice Warning] Could not play audio response ({exc})."
+            )
+            return False
+
+    def sing(
+        self,
+        text: str,
+        melody_name: str = "happy_pop",
+        base_pitch: Optional[float] = None,
+    ) -> bool:
+        """Sing lyrical text with musical note contours & rhythmic accompaniment."""
+        cleaned = text.strip()
+        if not cleaned:
+            return False
+
+        self._print_fn(f"EMMA (singing ♪): {cleaned}")
+
+        pitch_val = (
+            float(base_pitch)
+            if base_pitch is not None
+            else min(1.32, float(getattr(self.settings, "voice_pitch_factor", 1.24)))
+        )
+        if not self._tts_custom_injected:
+            wav_bytes = synthesize_singing_wav(
+                text=cleaned,
+                melody_name=melody_name,
+                base_pitch=pitch_val,
+                volume=self.settings.voice_tts_volume,
+            )
+            if wav_bytes:
+                try:
+                    import winsound
+
+                    winsound.PlaySound(wav_bytes, winsound.SND_MEMORY)
+                    self._last_spoke_at = time.monotonic()
+                    return True
+                except Exception:
+                    pass
+
+        engine = self._ensure_tts_engine()
+        if engine is None:
+            return False
+
+        try:
+            engine.say(cleaned)
+            engine.runAndWait()
+            self._last_spoke_at = time.monotonic()
+            return True
+        except Exception as exc:
+            self._print_fn(
+                f"[Voice Warning] Could not sing audio response ({exc})."
             )
             return False
 
