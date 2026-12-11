@@ -7,10 +7,15 @@ a reliable text-input fallback when no microphone is available.
 
 from __future__ import annotations
 
+import io
+import os
 import string
+import tempfile
 import time
+import wave
 from typing import Any, Callable, Optional
 
+import numpy as np
 import pyttsx3
 import speech_recognition as sr
 
@@ -30,7 +35,130 @@ _SOUND_EFFECT_SEQUENCES = {
     "pew": ((1300, 55), (900, 55), (480, 80)),
     "crack": ((260, 60), (980, 55), (210, 95)),
     "recover": ((523, 70), (659, 70), (784, 110)),
+    "sing_melody": (
+        (523, 120),
+        (659, 120),
+        (784, 120),
+        (1046, 180),
+        (784, 110),
+        (880, 120),
+        (1046, 220),
+    ),
+    "sing_verse": ((659, 110), (784, 110), (880, 130), (1046, 200)),
 }
+
+
+def transform_pcm_to_robo_child(
+    pcm_samples: np.ndarray,
+    sample_rate: int,
+    pitch_factor: float = 1.28,
+    ring_hz: float = 38.0,
+) -> np.ndarray:
+    """Shift pitch up into a cute childish register and add light EMO robo timbre."""
+    if pcm_samples.size == 0 or sample_rate <= 0:
+        return pcm_samples
+
+    mono = pcm_samples.astype(np.float32)
+    # Trim excessive leading/trailing silence so EMMA replies snap cleanly.
+    non_silent = np.where(np.abs(mono) > 120.0)[0]
+    if non_silent.size > 0:
+        pad = int(sample_rate * 0.025)
+        start = max(0, int(non_silent[0]) - pad)
+        end = min(len(mono), int(non_silent[-1]) + pad)
+        mono = mono[start:end]
+
+    factor = max(0.8, min(1.8, float(pitch_factor)))
+    if abs(factor - 1.0) > 1e-3 and len(mono) > 8:
+        new_len = max(4, int(round(len(mono) / factor)))
+        old_idx = np.arange(len(mono), dtype=np.float32)
+        new_idx = np.linspace(0.0, float(len(mono) - 1), num=new_len, dtype=np.float32)
+        pitched = np.interp(new_idx, old_idx, mono)
+    else:
+        pitched = mono
+
+    t = np.arange(len(pitched), dtype=np.float32) / float(sample_rate)
+    ring_wave = np.sin(2.0 * np.pi * float(ring_hz) * t)
+    # Subtle EMO-like robotic harmonic blend + tiny crisp metallic echo (12ms)
+    blended = (pitched * 0.82) + (pitched * ring_wave * 0.18)
+    echo_shift = max(1, int(sample_rate * 0.012))
+    if len(blended) > echo_shift:
+        blended[echo_shift:] += pitched[:-echo_shift] * 0.12
+
+    clipped = np.clip(np.round(blended), -32767.0, 32767.0)
+    return clipped.astype(np.int16)
+
+
+def synthesize_robo_child_wav(
+    text: str,
+    pitch_factor: float = 1.28,
+    volume: float = 1.0,
+) -> Optional[bytes]:
+    """Render SAPI5 TTS to WAV in memory and transform into a childish EMO robot voice."""
+    try:
+        import win32com.client
+    except Exception:
+        return None
+
+    tmp = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
+    tmp_path = tmp.name
+    tmp.close()
+    try:
+        speaker = win32com.client.Dispatch("SAPI.SpVoice")
+        try:
+            voices = speaker.GetVoices()
+            for idx in range(voices.Count):
+                v = voices.Item(idx)
+                desc = str(v.GetDescription()).lower()
+                if any(tok in desc for tok in ("zira", "hazel", "eva", "heera", "female")):
+                    speaker.Voice = v
+                    break
+        except Exception:
+            pass
+
+        # Slightly slower SAPI rate offsets the pitch-up speedup so speech stays crisp.
+        speaker.Rate = -2 if pitch_factor >= 1.15 else 0
+        speaker.Volume = max(0, min(100, int(round(float(volume) * 100.0))))
+
+        stream = win32com.client.Dispatch("SAPI.SpFileStream")
+        stream.Open(tmp_path, 3)  # SSFMCreateForWrite
+        try:
+            speaker.AudioOutputStream = stream
+            speaker.Speak(text)
+        finally:
+            stream.Close()
+
+        with wave.open(tmp_path, "rb") as wf:
+            n_channels = wf.getnchannels()
+            sampwidth = wf.getsampwidth()
+            framerate = wf.getframerate()
+            raw_frames = wf.readframes(wf.getnframes())
+
+        if sampwidth != 2 or not raw_frames:
+            return None
+
+        arr = np.frombuffer(raw_frames, dtype=np.int16)
+        if n_channels > 1:
+            arr = arr[::n_channels]
+
+        processed = transform_pcm_to_robo_child(
+            arr,
+            sample_rate=framerate,
+            pitch_factor=pitch_factor,
+        )
+        out_buf = io.BytesIO()
+        with wave.open(out_buf, "wb") as out_wf:
+            out_wf.setnchannels(1)
+            out_wf.setsampwidth(2)
+            out_wf.setframerate(framerate)
+            out_wf.writeframes(processed.tobytes())
+        return out_buf.getvalue()
+    except Exception:
+        return None
+    finally:
+        try:
+            os.remove(tmp_path)
+        except OSError:
+            pass
 
 
 def play_sound_effect(effect: str) -> bool:
@@ -84,6 +212,7 @@ class EmmaVoice:
         self._recognizer: Any = recognizer if recognizer is not None else sr.Recognizer()
         self._tts_engine = tts_engine
         self._tts_initialized = tts_engine is not None
+        self._tts_custom_injected = tts_engine is not None
         self._tts_failed = False
         self._mic_calibrated = False
         self._last_spoke_at = 0.0
@@ -114,7 +243,19 @@ class EmmaVoice:
 
         try:
             engine = pyttsx3.init()
-            engine.setProperty("rate", self.settings.voice_tts_rate)
+            try:
+                voices = engine.getProperty("voices") or []
+                for v in voices:
+                    name = f"{getattr(v, 'name', '')} {getattr(v, 'id', '')}".lower()
+                    if any(tok in name for tok in ("zira", "hazel", "heera", "female")):
+                        engine.setProperty("voice", v.id)
+                        break
+            except Exception:
+                pass
+            base_rate = self.settings.voice_tts_rate
+            if getattr(self.settings, "voice_style", "robo_child") == "robo_child":
+                base_rate = max(base_rate, 190)
+            engine.setProperty("rate", base_rate)
             engine.setProperty("volume", self.settings.voice_tts_volume)
             self._tts_engine = engine
             self._tts_initialized = True
@@ -127,6 +268,23 @@ class EmmaVoice:
             )
             return None
 
+    def _speak_robo_child_windows(self, text: str) -> bool:
+        """Synthesize & play childish robotic EMO voice on Windows via SAPI5 + numpy."""
+        wav_bytes = synthesize_robo_child_wav(
+            text=text,
+            pitch_factor=getattr(self.settings, "voice_pitch_factor", 1.28),
+            volume=self.settings.voice_tts_volume,
+        )
+        if not wav_bytes:
+            return False
+        try:
+            import winsound
+
+            winsound.PlaySound(wav_bytes, winsound.SND_MEMORY)
+            return True
+        except Exception:
+            return False
+
     def speak(self, text: str) -> bool:
         """Speak text through speakers. Returns True if spoken, False if fallback only."""
         cleaned = text.strip()
@@ -134,6 +292,14 @@ class EmmaVoice:
             return False
 
         self._print_fn(f"EMMA: {cleaned}")
+
+        if (
+            not self._tts_custom_injected
+            and getattr(self.settings, "voice_style", "robo_child") == "robo_child"
+            and self._speak_robo_child_windows(cleaned)
+        ):
+            self._last_spoke_at = time.monotonic()
+            return True
 
         engine = self._ensure_tts_engine()
         if engine is None:

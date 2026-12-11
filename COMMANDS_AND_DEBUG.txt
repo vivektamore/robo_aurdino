@@ -59,14 +59,14 @@ notepad .env
 .\.venv\Scripts\python.exe -m tests.test_display_controller --port COM3 --scan
 .\.venv\Scripts\python.exe -m tests.test_display_controller --port COM3 --addr 0x3C
 
-# Showcase ALL 20 OLED expressions & animations (~50 seconds)
-.\.venv\Scripts\python.exe -c "import time; from config.settings import load_settings; from emma_main import setup_hardware_dispatcher; disp=setup_hardware_dispatcher(load_settings(), enable_hardware=True); d=disp.display_controller; exprs=('NORMAL','HAPPY','CURIOUS','LISTENING','THINKING','ALERT','CONFUSED','SLEEP','HANDS_UP','BULLET','CRACK','RPS_ROCK','RPS_PAPER','RPS_SCISSORS','EXERCISE','TEA_TIME','READING','EATING','PAINTING','WATCH_TV'); [ (d.set_face_expression(e, force=True), d.update_field('MODE', e[:14]), print('OLED:', e), time.sleep(2.5)) for e in exprs ]; d.set_face_expression('NORMAL', force=True); d.trigger_blink(); d.update_field('MODE', 'READY'); time.sleep(1.0); disp.hardware.disconnect()"
+# Showcase ALL 21 OLED expressions & animations (~52 seconds)
+.\.venv\Scripts\python.exe -c "import time; from config.settings import load_settings; from emma_main import setup_hardware_dispatcher; disp=setup_hardware_dispatcher(load_settings(), enable_hardware=True); d=disp.display_controller; exprs=('NORMAL','HAPPY','CURIOUS','LISTENING','THINKING','ALERT','CONFUSED','SLEEP','HANDS_UP','BULLET','CRACK','RPS_ROCK','RPS_PAPER','RPS_SCISSORS','EXERCISE','TEA_TIME','READING','EATING','PAINTING','WATCH_TV','MUSIC'); [ (d.set_face_expression(e, force=True), d.update_field('MODE', e[:14]), print('OLED:', e), time.sleep(2.5)) for e in exprs ]; d.set_face_expression('NORMAL', force=True); d.trigger_blink(); d.update_field('MODE', 'READY'); time.sleep(1.0); disp.hardware.disconnect()"
 
 # Raw HC-SR04 ultrasonic reading (TRIG=6, ECHO=7)
 .\.venv\Scripts\python.exe -c "from config.settings import load_settings; from hardware.emma_hardware import EmmaHardware; from hardware.sensor_controller import SensorController; s = load_settings(); hw = EmmaHardware(settings=s); hw.connect(); hw.ping(); sen = SensorController(hardware=hw, settings=s); sen.initialize_ultrasonic(); print('Raw:', hw.send_command('READ_DISTANCE')); hw.disconnect()"
 
-# Check PyAudio, microphone & speaker TTS
-.\.venv\Scripts\python.exe -c "import pyaudio; from voice.emma_voice import EmmaVoice; v = EmmaVoice(); print('PyAudio:', pyaudio.__version__, '| Mic:', v.is_microphone_available()); v.speak('Voice check ready')"
+# Check PyAudio, microphone & cute childish robot speaker TTS (VOICE_STYLE=robo_child)
+.\.venv\Scripts\python.exe -c "import pyaudio; from voice.emma_voice import EmmaVoice; v = EmmaVoice(); print('PyAudio:', pyaudio.__version__, '| Mic:', v.is_microphone_available()); v.speak('Hello! I am EMMA, your little robot friend!')"
 
 # Manage local face profiles (vision/known_faces/)
 .\.venv\Scripts\python.exe -m vision.face_recognition list
@@ -129,6 +129,12 @@ OLED Activity Animations (Screen-Only, Triggered Only When Said):
   painting / draw something              (easel & paintbrush animation)
   watch tv / tv time / tv dekho          (flickering retro TV animation)
   normal face / stop animation           (return to normal blinking eyes)
+
+Sing & Dance Mode (Cute Childish Robot Voice + OLED MUSIC Notes + Safe Dance):
+  sing for me / sing a song / play a song / play music / dance and sing
+  sing a song about <topic>              (OpenAI writes a 2-line rhyme about your topic!)
+  gana sunao / gana gao / dance karo
+  (.env voice tuning: VOICE_STYLE=robo_child, VOICE_PITCH_FACTOR=1.28; set VOICE_STYLE=standard for plain TTS)
 
 Games:
   play stone paper scissors / rock paper scissors / patthar kagaz kainchi

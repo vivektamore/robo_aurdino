@@ -44,6 +44,7 @@ VOICE_STATE_TO_EXPRESSION: Dict[str, str] = {
     "EATING": "EATING",
     "PAINTING": "PAINTING",
     "WATCH_TV": "WATCH_TV",
+    "MUSIC": "MUSIC",
 }
 
 LEGACY_EXPR_FALLBACK: Dict[str, str] = {
@@ -59,6 +60,7 @@ LEGACY_EXPR_FALLBACK: Dict[str, str] = {
     "EATING": "HAPPY",
     "PAINTING": "HAPPY",
     "WATCH_TV": "CURIOUS",
+    "MUSIC": "HAPPY",
 }
 
 

@@ -219,6 +219,9 @@ class EmmaCommandDispatcher:
         if intent_name == "SHOOT_GAG":
             return self.fire_shoot_gag(speak_fn=None)
 
+        if intent_name == "SING_SONG":
+            return self.perform_sing_and_dance(user_text="", speak_fn=None, brain=None)
+
         activity_specs = {
             "ACTIVITY_EXERCISE": ("EXERCISE", "EXERCISE", "curious", "Time for a quick workout! Lifting weights on screen!"),
             "ACTIVITY_TEA": ("TEA_TIME", "TEA_TIME", "happy", "Ah, enjoying a warm cup of tea!"),
@@ -1170,6 +1173,109 @@ class EmmaCommandDispatcher:
             return "Hands up! Ouch, you cracked my screen! Just kidding, I dodged it!"
         return "Whoa! That bullet cracked my screen! Just kidding, I'm okay!"
 
+    def perform_sing_and_dance(
+        self,
+        user_text: str = "",
+        speak_fn: Optional[Callable[[str], Any]] = None,
+        brain: Any = None,
+    ) -> str:
+        """Play music chimes, show OLED MUSIC face, sing lyrics, and dance safely."""
+        if (
+            self.auto_ultrasonic
+            and self._is_connected()
+            and self.sensor_controller is not None
+            and self.sensor_controller.get_sensor_status().get("initialized")
+        ):
+            self.refresh_ultrasonic_safety()
+
+        emergency_active = (
+            self.servo_controller is not None
+            and self.servo_controller.emergency_stopped
+        )
+        can_dance = (
+            not emergency_active
+            and not self._obstacle_blocked
+            and self._is_connected()
+            and self.movement_controller is not None
+        )
+        if can_dance:
+            try:
+                servos = self.movement_controller.get_movement_status().get("servos", {})
+                if not any(sid in servos for sid in ("LEFT_HAND", "RIGHT_HAND", "HEAD")):
+                    can_dance = False
+            except (ServoControllerError, ArduinoHardwareError):
+                can_dance = False
+
+        line1 = "La la la, beep boop bee! I am EMMA dancing happily!"
+        line2 = "Twinkle twinkle little star, I love to dance right where you are!"
+
+        lowered = user_text.strip().lower()
+        topic = ""
+        if "about " in lowered:
+            topic = user_text.strip()[lowered.index("about ") + len("about "):].strip(" ?!.")
+        if topic and brain is not None and callable(getattr(brain, "ask", None)):
+            try:
+                ai_song = str(
+                    brain.ask(
+                        f"Write a super short, cheerful 2-sentence kids robot song about {topic}. "
+                        "Keep it under 24 words total with no emojis or markdown."
+                    )
+                ).strip()
+                parts = [p.strip() for p in ai_song.replace("\n", ". ").split(".") if p.strip()]
+                if len(parts) >= 2:
+                    line1 = parts[0] + "!"
+                    line2 = parts[1] + "!"
+                elif len(parts) == 1:
+                    line1 = parts[0] + "!"
+            except Exception:
+                pass
+
+        self.emotion.set_emotion("happy", "Singing and dancing")
+        self.face_engine.set_activity("MUSIC", duration_seconds=16.0, sync_now=False)
+        self._safe_update_display(operating_mode="SINGING!")
+
+        play_sound_effect("sing_melody")
+        if callable(speak_fn):
+            speak_fn(line1)
+
+        if can_dance and self.movement_controller is not None:
+            try:
+                self.movement_controller.dance_routine(beats=1)
+            except (
+                MovementConflictError,
+                ServoEmergencyStopError,
+                ServoTimeoutError,
+                ServoControllerError,
+                ArduinoHardwareError,
+            ):
+                pass
+
+        play_sound_effect("sing_verse")
+        if callable(speak_fn):
+            speak_fn(line2)
+
+        if can_dance and self.movement_controller is not None:
+            try:
+                self.movement_controller.dance_routine(beats=1)
+            except (
+                MovementConflictError,
+                ServoEmergencyStopError,
+                ServoTimeoutError,
+                ServoControllerError,
+                ArduinoHardwareError,
+            ):
+                pass
+
+        self.face_engine.clear_activity(sync_now=False)
+        self.face_engine.set_voice_state("HELLO", emotion="happy", sync_now=False)
+        self._safe_update_display(operating_mode="READY")
+
+        if self._obstacle_blocked:
+            return f"{line1} {line2} (Keeping my hands still because an obstacle is too close.)"
+        if emergency_active:
+            return f"{line1} {line2} (Keeping my hands still because emergency stop is active.)"
+        return f"{line1} {line2}"
+
     def handle_user_input(self, user_text: str) -> Optional[str]:
         """Return a handled hardware/status response, or None for normal AI chat."""
         intent = recognize_voice_intent(user_text)
@@ -1610,6 +1716,17 @@ def run_conversation_loop(
         if parsed_intent is not None and parsed_intent.intent == "SHOOT_GAG":
             gag_msg = active_dispatcher.fire_shoot_gag(speak_fn=voice.speak)
             voice.speak(gag_msg)
+            active_dispatcher.face_engine.set_voice_state(
+                "WAITING", emotion=active_dispatcher.emotion.current_emotion
+            )
+            continue
+
+        if parsed_intent is not None and parsed_intent.intent == "SING_SONG":
+            active_dispatcher.perform_sing_and_dance(
+                user_text=user_text,
+                speak_fn=voice.speak,
+                brain=brain,
+            )
             active_dispatcher.face_engine.set_voice_state(
                 "WAITING", emotion=active_dispatcher.emotion.current_emotion
             )

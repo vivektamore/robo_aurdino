@@ -57,6 +57,7 @@ VALID_FACE_EXPRESSIONS = frozenset(
         "EATING",
         "PAINTING",
         "WATCH_TV",
+        "MUSIC",
     }
 )
 VALID_FACE_GAZES = frozenset({"CENTER", "LEFT", "RIGHT"})

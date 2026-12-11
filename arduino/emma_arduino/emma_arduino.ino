@@ -65,7 +65,8 @@ enum FaceExpr : uint8_t {
   FACE_READING = 16,
   FACE_EATING = 17,
   FACE_PAINTING = 18,
-  FACE_TV = 19
+  FACE_TV = 19,
+  FACE_MUSIC = 20
 };
 
 // Compact 5x7 ASCII font (0x20..0x7E) stored in Flash (PROGMEM) so OLED text uses 0 bytes SRAM.
@@ -535,6 +536,18 @@ bool renderSingleEyePixel(int16_t x, int16_t y, bool isLeft) {
       return (cut * cut + tdx * tdx) > 12 * 12 && tdy <= 2;
     }
 
+    case FACE_MUSIC: {
+      // Bouncing happy arched eyes while singing and dancing
+      int16_t bobY = (animStep & 1) ? -1 : 0;
+      int16_t mdx = x - (isLeft ? 40 : 88) - (faceGazeX / 2);
+      int16_t mdy = y - (13 + bobY);
+      if (!isInsideRoundedBox(mdx, mdy, 15, 7, 5)) {
+        return false;
+      }
+      int16_t mcut = mdy - 6;
+      return (mcut * mcut + mdx * mdx) > 11 * 11 && mdy <= 3;
+    }
+
     case FACE_BULLET: {
       // Shocked eyes darting outward and squinting back in 3D depth as bullet zooms in
       int16_t step = (int16_t)(animStep % 6);
@@ -812,6 +825,46 @@ bool renderFullFaceEffectPixel(int16_t x, int16_t y) {
     return false;
   }
 
+  if (currentFaceExpr == FACE_MUSIC) {
+    // Animated singing mouth + bouncing left/right musical eighth-notes
+    uint8_t beat = animStep & 1;
+    int16_t mdx = x - 64;
+    int16_t mdy = y - 32;
+    if (beat == 0) {
+      // Open singing 'O' mouth
+      int16_t rx = mdx * 10 / 7;
+      int16_t dist = rx * rx + mdy * mdy;
+      if (dist >= 16 && dist <= 49) {
+        return true;
+      }
+    } else {
+      // Wide happy singing D-mouth
+      if (mdy >= -2 && mdy <= 5 && isInsideRoundedBox(mdx, mdy - 1, 9, 4, 3)) {
+        return true;
+      }
+    }
+    // Left eighth note bouncing around (20, 34 +/- 2)
+    int16_t lny = y - (beat ? 32 : 35);
+    int16_t lnx = x - 20;
+    if ((lnx * lnx + (lny - 5) * (lny - 5) <= 9) ||
+        (lnx >= 1 && lnx <= 2 && lny >= -6 && lny <= 5) ||
+        (lny >= -6 && lny <= -5 && lnx >= 2 && lnx <= 6) ||
+        (lny == -4 && lnx >= 4 && lnx <= 7)) {
+      return true;
+    }
+    // Right double-note bouncing counter-phase around (106, 34 +/- 2)
+    int16_t rny = y - (beat ? 35 : 32);
+    int16_t rnx = x - 104;
+    if (((rnx + 4) * (rnx + 4) + (rny - 5) * (rny - 5) <= 7) ||
+        ((rnx - 4) * (rnx - 4) + (rny - 4) * (rny - 4) <= 7) ||
+        (rnx >= -2 && rnx <= -1 && rny >= -5 && rny <= 5) ||
+        (rnx >= 6 && rnx <= 7 && rny >= -6 && rny <= 4) ||
+        (rnx >= -2 && rnx <= 7 && (rny == -6 || rny == -5))) {
+      return true;
+    }
+    return false;
+  }
+
   if (currentFaceExpr == FACE_CRACK) {
     // Radiating jagged glass-crack lines originating around screen center (64, 23)
     int16_t rdx = x - 64;
@@ -868,7 +921,8 @@ void drawOledFacePages() {
                          currentFaceExpr == FACE_READING ||
                          currentFaceExpr == FACE_EATING ||
                          currentFaceExpr == FACE_PAINTING ||
-                         currentFaceExpr == FACE_TV);
+                         currentFaceExpr == FACE_TV ||
+                         currentFaceExpr == FACE_MUSIC);
   for (uint8_t page = 0; page < OLED_FACE_PAGES; page++) {
     if (!oledSetPageCursor(page, 0)) {
       return;
@@ -1510,6 +1564,8 @@ void handleDisplayFace(char *args) {
     nextExpr = FACE_PAINTING;
   } else if (strcmp_P(exprTok, PSTR("WATCH_TV")) == 0) {
     nextExpr = FACE_TV;
+  } else if (strcmp_P(exprTok, PSTR("MUSIC")) == 0) {
+    nextExpr = FACE_MUSIC;
   } else {
     Serial.println(F("ERR:UNKNOWN_FACE_EXPR"));
     return;
@@ -1616,7 +1672,7 @@ void updateFaceAnimation() {
                currentFaceExpr == FACE_RPS_SCISSORS || currentFaceExpr == FACE_EXERCISE ||
                currentFaceExpr == FACE_TEA || currentFaceExpr == FACE_READING ||
                currentFaceExpr == FACE_EATING || currentFaceExpr == FACE_PAINTING ||
-               currentFaceExpr == FACE_TV) {
+               currentFaceExpr == FACE_TV || currentFaceExpr == FACE_MUSIC) {
       faceDirty = true;
       nextAnimMs = now + 240UL;
     } else if (currentFaceExpr == FACE_SLEEP) {

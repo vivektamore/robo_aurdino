@@ -75,6 +75,8 @@ class EmmaSettings:
     openai_timeout_seconds: int = 30
     voice_tts_rate: int = 170
     voice_tts_volume: float = 1.0
+    voice_style: str = "robo_child"
+    voice_pitch_factor: float = 1.28
     voice_listen_timeout: int = 5
     voice_phrase_limit: int = 10
     voice_language: str = "en-US"
@@ -208,6 +210,10 @@ def load_settings(env_path: Optional[Path] = None) -> EmmaSettings:
         voice_tts_rate=_parse_int(os.getenv("VOICE_TTS_RATE"), 170),
         voice_tts_volume=_parse_float(
             os.getenv("VOICE_TTS_VOLUME"), 1.0, min_value=0.0, max_value=1.0
+        ),
+        voice_style=(os.getenv("VOICE_STYLE", "robo_child").strip().lower() or "robo_child"),
+        voice_pitch_factor=_parse_float(
+            os.getenv("VOICE_PITCH_FACTOR"), 1.28, min_value=0.8, max_value=1.8
         ),
         voice_listen_timeout=_parse_int(os.getenv("VOICE_LISTEN_TIMEOUT"), 5),
         voice_phrase_limit=_parse_int(os.getenv("VOICE_PHRASE_LIMIT"), 10),

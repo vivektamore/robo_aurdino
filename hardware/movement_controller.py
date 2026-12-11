@@ -47,6 +47,7 @@ SUPPORTED_MOVEMENTS = frozenset(
         "wave_both_hands",
         "raise_both_hands",
         "lower_both_hands",
+        "dance",
     }
 )
 
@@ -626,6 +627,106 @@ class MovementController:
 
         return get_servo_status(self.servo_controller)
 
+    def dance_routine(
+        self,
+        beats: int = 2,
+        speed_deg_per_sec: Optional[float] = None,
+        timeout_seconds: Optional[float] = None,
+        check_stop_fn: Optional[Callable[[], bool]] = None,
+    ) -> Dict[str, Any]:
+        """Perform a gentle bounded head+hand dance inside calibrated limits."""
+        self._ensure_connected()
+        total_beats = max(1, min(3, int(beats)))
+        servos = get_servo_status(self.servo_controller).get("servos", {})
+        hand_ids = [sid for sid in (LEFT_HAND_ID, RIGHT_HAND_ID) if sid in servos]
+        has_head = HEAD_ID in servos
+        if not hand_ids and not has_head:
+            return servos
+
+        move_speed = (
+            speed_deg_per_sec
+            if speed_deg_per_sec is not None
+            else max(self.targets.speed_deg_per_sec, 48.0)
+        )
+        move_timeout = (
+            timeout_seconds if timeout_seconds is not None else self.targets.timeout_seconds
+        )
+
+        self._acquire_movement_lock()
+        try:
+            self._stop_requested = False
+            head_info = servos.get(HEAD_ID) if has_head else None
+            head_neutral = int(head_info["neutral_angle"]) if head_info else 90
+            head_min = int(head_info["min_angle"]) if head_info else head_neutral
+            head_max = int(head_info["max_angle"]) if head_info else head_neutral
+            sway_left = max(head_min, min(head_max, head_neutral + 12))
+            sway_right = max(head_min, min(head_max, head_neutral - 12))
+
+            for beat_idx in range(total_beats):
+                if self._should_abort(check_stop_fn):
+                    break
+
+                if has_head and not head_info.get("continuous"):
+                    head_target = sway_left if (beat_idx % 2 == 0) else sway_right
+                    move_servo_smoothly(
+                        self.servo_controller,
+                        servo_id=HEAD_ID,
+                        target_angle=head_target,
+                        speed_deg_per_sec=move_speed,
+                        step_size=self.targets.step_size,
+                        timeout_seconds=move_timeout,
+                        check_stop_fn=lambda: self._should_abort(check_stop_fn),
+                    )
+
+                for sid in hand_ids:
+                    if self._should_abort(check_stop_fn):
+                        break
+                    info = servos[sid]
+                    min_a = int(info["min_angle"])
+                    max_a = int(info["max_angle"])
+                    neutral = int(info["neutral_angle"])
+                    active = (
+                        self.targets.left_hand_angle
+                        if sid == LEFT_HAND_ID
+                        else self.targets.right_hand_angle
+                    )
+                    active = max(min_a, min(max_a, active))
+                    reverse = max(min_a, min(max_a, (2 * neutral) - active))
+                    if info.get("continuous"):
+                        step_angle = active if (beat_idx % 2 == 0) else reverse
+                        self.servo_controller.pulse_servo(
+                            servo_id=sid,
+                            target_angle=step_angle,
+                            check_stop_fn=lambda: self._should_abort(check_stop_fn),
+                        )
+                        self.servo_controller._sleep_fn(0.06)
+                    else:
+                        step_angle = active if (beat_idx % 2 == 0) else neutral
+                        move_servo_smoothly(
+                            self.servo_controller,
+                            servo_id=sid,
+                            target_angle=step_angle,
+                            speed_deg_per_sec=move_speed,
+                            step_size=self.targets.step_size,
+                            timeout_seconds=move_timeout,
+                            check_stop_fn=lambda: self._should_abort(check_stop_fn),
+                        )
+
+            if has_head and not head_info.get("continuous") and not self._should_abort(check_stop_fn):
+                move_servo_smoothly(
+                    self.servo_controller,
+                    servo_id=HEAD_ID,
+                    target_angle=head_neutral,
+                    speed_deg_per_sec=move_speed,
+                    step_size=self.targets.step_size,
+                    timeout_seconds=move_timeout,
+                    check_stop_fn=lambda: self._should_abort(check_stop_fn),
+                )
+        finally:
+            self._move_lock.release()
+
+        return get_servo_status(self.servo_controller)
+
     def emergency_stop(self) -> str:
         """Immediately halt and detach all servos."""
         return self.stop_all_movements()
@@ -669,6 +770,8 @@ class MovementController:
             return self.set_both_hands_pose(raised=True)
         if cleaned == "lower_both_hands":
             return self.set_both_hands_pose(raised=False)
+        if cleaned == "dance":
+            return self.dance_routine()
         return self.perform_safe_test_sweep(servo_id=servo_id)
 
     def get_movement_status(self) -> Dict[str, Any]:

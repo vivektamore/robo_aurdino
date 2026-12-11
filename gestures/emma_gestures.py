@@ -44,6 +44,7 @@ ALLOWED_VOICE_INTENTS = frozenset(
         "ACTIVITY_EATING",
         "ACTIVITY_PAINTING",
         "ACTIVITY_TV",
+        "SING_SONG",
         "NORMAL_FACE",
     }
 )
@@ -334,6 +335,15 @@ _INTENT_PATTERNS = (
         (
             r"^(?:watch(?:\s+the)?\s+(?:tv|television|movie|cartoon)|tv\s+time)$",
             r"^(?:tv|movie)\s+dekho$",
+        ),
+    ),
+    (
+        "SING_SONG",
+        (
+            r"^(?:please\s+)?sing(?:\s+for\s+me|\s+me\s+a\s+song|\s+a\s+song(?:\s+about\s+.+)?|\s+and\s+dance)?$",
+            r"^(?:play(?:\s+me)?\s+(?:a\s+)?(?:song|music)|dance(?:\s+for\s+me|\s+and\s+sing)?)$",
+            r"^(?:gana|gaana)\s+(?:gao|gaao|sunao|sunaao|bajao)$",
+            r"^(?:nach\s+ke\s+dikhao|dance\s+karo)$",
         ),
     ),
     (

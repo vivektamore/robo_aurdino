@@ -659,3 +659,90 @@ def test_voice_triggered_screen_activity_animations_and_zero_servos() -> None:
     clear_reply = dispatcher.handle_user_input("normal face")
     assert clear_reply == "Back to normal eyes."
     assert display.get_display_status()["face_expression"] == "NORMAL"
+
+
+def test_sing_song_intent_music_oled_safe_dance_and_obstacle_guard() -> None:
+    from gestures.emma_gestures import recognize_voice_intent
+
+    parsed = recognize_voice_intent("sing for me")
+    assert parsed is not None and parsed.intent == "SING_SONG"
+    parsed_topic = recognize_voice_intent("sing a song about stars")
+    assert parsed_topic is not None and parsed_topic.intent == "SING_SONG"
+
+    port = FakePhase9SerialPort()
+    dispatcher, _ = _make_3servo_setup(port=port)
+    display = dispatcher.display_controller
+    assert display is not None
+    port.sent_commands.clear()
+
+    spoken: List[str] = []
+
+    class FakeSongBrain:
+        def ask(self, prompt: str) -> str:
+            return "Twinkle stars shine so bright. EMMA dances in the night."
+
+    reply = dispatcher.perform_sing_and_dance(
+        user_text="sing a song about stars",
+        speak_fn=spoken.append,
+        brain=FakeSongBrain(),
+    )
+    assert len(spoken) == 2
+    assert "Twinkle stars" in reply
+    assert "DISPLAY_FACE MUSIC" in port.sent_commands
+    assert any(cmd.startswith("SERVO_MOVE HEAD") for cmd in port.sent_commands)
+    assert any(cmd.startswith("SERVO_MOVE LEFT_HAND") for cmd in port.sent_commands)
+    assert display.get_display_status()["fields"]["MODE"] == "READY"
+
+    # Continuous 360-degree hands must detach cleanly via SERVO_STOP during dance
+    from hardware.servo_controller import ServoConfig
+
+    assert dispatcher.servo_controller is not None
+    dispatcher.servo_controller.initialize_servos(
+        [
+            ServoConfig(servo_id="HEAD", pin=9, min_angle=70, max_angle=110, neutral_angle=90),
+            ServoConfig(
+                servo_id="LEFT_HAND",
+                pin=10,
+                min_angle=60,
+                max_angle=120,
+                neutral_angle=90,
+                continuous=True,
+                pulse_seconds=0.01,
+            ),
+        ]
+    )
+    port.sent_commands.clear()
+    dispatcher.movement_controller.dance_routine(beats=1)  # type: ignore[union-attr]
+    assert "SERVO_STOP LEFT_HAND" in port.sent_commands
+
+    # Legacy firmware without FACE_MUSIC falls back cleanly to HAPPY
+    orig_send = dispatcher.hardware.send_command
+
+    def legacy_send(command: str) -> str:
+        if command == "DISPLAY_FACE MUSIC":
+            raise ArduinoCommandError("Arduino rejected: ERR:UNKNOWN_FACE_EXPR")
+        return orig_send(command)
+
+    dispatcher.hardware.send_command = legacy_send  # type: ignore[method-assign,union-attr]
+    port.sent_commands.clear()
+    try:
+        dispatcher.face_engine.set_activity("MUSIC", duration_seconds=5.0, sync_now=True)
+    finally:
+        dispatcher.hardware.send_command = orig_send  # type: ignore[method-assign,union-attr]
+    assert "DISPLAY_FACE HAPPY" in port.sent_commands
+
+    # Critical proximity (<10cm) still sings + shows MUSIC face but freezes all servos
+    port_crit = FakePhase9SerialPort(distance_reply=b"OK:DISTANCE:6.0\n")
+    disp_crit, _ = _make_3servo_setup(port=port_crit)
+    disp_crit.auto_ultrasonic = True
+    port_crit.sent_commands.clear()
+    crit_spoken: List[str] = []
+    crit_reply = disp_crit.perform_sing_and_dance(
+        user_text="sing for me",
+        speak_fn=crit_spoken.append,
+    )
+    assert len(crit_spoken) == 2
+    assert "obstacle is too close" in crit_reply.lower()
+    # Ultrasonic obstacle safety overrides OLED face with ALERT and blocks all servos
+    assert "DISPLAY_FACE ALERT" in port_crit.sent_commands
+    assert not any(c.startswith("SERVO_MOVE") for c in port_crit.sent_commands)

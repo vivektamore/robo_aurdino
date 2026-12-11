@@ -10,6 +10,7 @@ from voice.emma_voice import (
     EmmaVoice,
     is_exit_command,
     normalize_command,
+    transform_pcm_to_robo_child,
 )
 
 
@@ -151,3 +152,21 @@ def test_voice_recalibrates_when_energy_threshold_drifts_high(monkeypatch) -> No
     assert transcript == "wave hello"
     assert rec.adjust_calls == 1
     assert rec.energy_threshold <= 900.0
+
+
+def test_transform_pcm_to_robo_child_shifts_pitch_and_preserves_int16() -> None:
+    import numpy as np
+
+    defaults = EmmaSettings()
+    assert defaults.voice_style == "robo_child"
+    assert 1.1 <= defaults.voice_pitch_factor <= 1.5
+
+    sr = 22050
+    t = np.linspace(0.0, 0.5, int(sr * 0.5), endpoint=False, dtype=np.float32)
+    sine = (np.sin(2.0 * np.pi * 440.0 * t) * 12000.0).astype(np.int16)
+
+    transformed = transform_pcm_to_robo_child(sine, sample_rate=sr, pitch_factor=1.28)
+    assert transformed.dtype == np.int16
+    # Pitching up by 1.28x compresses waveform duration cleanly (~78% length)
+    assert 0 < len(transformed) < len(sine)
+    assert int(np.max(np.abs(transformed))) > 1000
