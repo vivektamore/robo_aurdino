@@ -666,8 +666,20 @@ def test_sing_song_intent_music_oled_safe_dance_and_obstacle_guard() -> None:
 
     parsed = recognize_voice_intent("sing for me")
     assert parsed is not None and parsed.intent == "SING_SONG"
+    parsed_any = recognize_voice_intent("any song can sing for me")
+    assert parsed_any is not None and parsed_any.intent == "SING_SONG"
+    parsed_bday = recognize_voice_intent("sing happy birthday")
+    assert parsed_bday is not None and parsed_bday.intent == "SING_SONG"
+    parsed_play = recognize_voice_intent("play a Bollywood song")
+    assert parsed_play is not None and parsed_play.intent == "SING_SONG"
     parsed_topic = recognize_voice_intent("sing a song about stars")
     assert parsed_topic is not None and parsed_topic.intent == "SING_SONG"
+
+    # Built-in happy birthday fallback when brain is omitted
+    offline_port = FakePhase9SerialPort()
+    offline_disp, _ = _make_3servo_setup(port=offline_port)
+    bday_reply = offline_disp.perform_sing_and_dance(user_text="sing happy birthday")
+    assert "happy birthday" in bday_reply.lower()
 
     port = FakePhase9SerialPort()
     dispatcher, _ = _make_3servo_setup(port=port)

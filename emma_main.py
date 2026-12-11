@@ -1206,19 +1206,83 @@ class EmmaCommandDispatcher:
             except (ServoControllerError, ArduinoHardwareError):
                 can_dance = False
 
-        line1 = "La la la, beep boop bee! I am EMMA dancing happily!"
-        line2 = "Twinkle twinkle little star, I love to dance right where you are!"
+        builtin_songs = (
+            (
+                ("birthday",),
+                "Happy birthday to you, happy birthday to you!",
+                "Happy birthday dear friend, may all your wishes come true!",
+            ),
+            (
+                ("twinkle", "star", "lullaby"),
+                "Twinkle twinkle little star, how I wonder what you are!",
+                "Up above the world so high, like a diamond in the sky!",
+            ),
+            (
+                ("jingle", "christmas"),
+                "Jingle bells, jingle bells, jingle all the way!",
+                "Oh what fun it is to dance and sing with EMMA today!",
+            ),
+            (
+                ("hindi", "bollywood", "gana", "gaana"),
+                "Sa re ga ma pa dha ni sa, naach ke gaye EMMA yahan!",
+                "Chhota sa robot pyara sa yaar, gaana sunaye baar baar!",
+            ),
+        )
+        default_songs = (
+            (
+                "La la la, beep boop bee! I am EMMA dancing happily!",
+                "Twinkle twinkle little star, I love to dance right where you are!",
+            ),
+            (
+                "Beep boop bop, tap my feet! EMMA loves a happy beat!",
+                "Wave my hands left and right, singing songs with pure delight!",
+            ),
+            (
+                "Do re mi fa so la ti, tiny robot full of glee!",
+                "Spin my gears and smile so wide, dancing right here by your side!",
+            ),
+        )
 
         lowered = user_text.strip().lower()
+        line1, line2 = default_songs[int(time.monotonic() * 10) % len(default_songs)]
+        for keywords, k_line1, k_line2 in builtin_songs:
+            if any(kw in lowered for kw in keywords):
+                line1, line2 = k_line1, k_line2
+                break
+
+        generic_phrases = {
+            "",
+            "sing",
+            "sing for me",
+            "sing a song",
+            "sing me a song",
+            "sing any song",
+            "sing any song for me",
+            "any song can sing for me",
+            "play a song",
+            "play any song",
+            "play music",
+            "sing and dance",
+            "dance",
+            "dance for me",
+            "dance and sing",
+            "gana gao",
+            "gana sunao",
+            "koi bhi gana sunao",
+            "dance karo",
+        }
         topic = ""
         if "about " in lowered:
             topic = user_text.strip()[lowered.index("about ") + len("about "):].strip(" ?!.")
+        elif lowered not in generic_phrases:
+            topic = user_text.strip(" ?!.")
+
         if topic and brain is not None and callable(getattr(brain, "ask", None)):
             try:
                 ai_song = str(
                     brain.ask(
-                        f"Write a super short, cheerful 2-sentence kids robot song about {topic}. "
-                        "Keep it under 24 words total with no emojis or markdown."
+                        f"Sing a cheerful, cute 2-sentence singing verse for this request: '{topic}'. "
+                        "Keep it under 26 words total, playful and rhythmic, with no emojis or markdown."
                     )
                 ).strip()
                 parts = [p.strip() for p in ai_song.replace("\n", ". ").split(".") if p.strip()]

@@ -131,9 +131,9 @@ OLED Activity Animations (Screen-Only, Triggered Only When Said):
   normal face / stop animation           (return to normal blinking eyes)
 
 Sing & Dance Mode (Cute Childish Robot Voice + OLED MUSIC Notes + Safe Dance):
-  sing for me / sing a song / play a song / play music / dance and sing
-  sing a song about <topic>              (OpenAI writes a 2-line rhyme about your topic!)
-  gana sunao / gana gao / dance karo
+  sing for me / any song can sing for me / sing a song / play music / dance and sing
+  sing <any song/style>                  (e.g. sing happy birthday, sing twinkle twinkle, sing a funny rap, sing a song about rain)
+  gana sunao / koi bhi gana sunao / gana gao / dance karo
   (.env voice tuning: VOICE_STYLE=robo_child, VOICE_PITCH_FACTOR=1.28; set VOICE_STYLE=standard for plain TTS)
 
 Games:
