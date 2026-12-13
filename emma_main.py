@@ -551,6 +551,45 @@ class EmmaCommandDispatcher:
         except (MovementConflictError, ServoTimeoutError, ServoControllerError, ArduinoHardwareError) as exc:
             return f"{greeting_prefix}I saw your wave, but could not move my hand: {exc}"
 
+    def maybe_wave_greeting(self) -> bool:
+        """Perform a quick friendly hand wave during spoken greetings when safe."""
+        if (
+            not self._is_connected()
+            or self.movement_controller is None
+            or (self.servo_controller is not None and self.servo_controller.emergency_stopped)
+        ):
+            return False
+
+        if (
+            self.auto_ultrasonic
+            and self.sensor_controller is not None
+            and self.sensor_controller.get_sensor_status().get("initialized")
+        ):
+            self.refresh_ultrasonic_safety()
+
+        if self._obstacle_blocked:
+            return False
+
+        try:
+            servos = self.movement_controller.get_movement_status().get("servos", {})
+            if not any(sid in servos for sid in ("LEFT_HAND", "RIGHT_HAND")):
+                return False
+            self.movement_controller.wave_hello()
+            self._safe_update_display(
+                connection_status="ONLINE",
+                servo_controller_status=self.movement_controller.get_movement_status(),
+                operating_mode="WAVE_HELLO",
+            )
+            return True
+        except (
+            MovementConflictError,
+            ServoEmergencyStopError,
+            ServoTimeoutError,
+            ServoControllerError,
+            ArduinoHardwareError,
+        ):
+            return False
+
     def greet_recognized_faces(
         self,
         recognized_names: Sequence[str],
@@ -1685,7 +1724,8 @@ def run_system_check(
 
 
 def _is_greeting_phrase(text: str) -> bool:
-    lowered = " ".join(text.strip().lower().split())
+    cleaned = text.strip().lower().rstrip("?!., ")
+    lowered = " ".join(cleaned.split())
     return any(
         lowered == kw or lowered.startswith(f"{kw} ")
         for kw in ("hello", "hi", "hey", "namaste", "good morning", "good evening")
@@ -2010,7 +2050,8 @@ def run_conversation_loop(
             voice.speak("I had trouble reaching my AI service. Please check the error message.")
             continue
 
-        speak_state = "HELLO" if _is_greeting_phrase(user_text) else "SPEAKING"
+        is_greeting = _is_greeting_phrase(user_text)
+        speak_state = "HELLO" if is_greeting else "SPEAKING"
         is_mem_reply = any(
             tok in reply.lower()
             for tok in ("i will remember", "saved memories", "here is what i remember")
@@ -2021,6 +2062,8 @@ def run_conversation_loop(
         active_dispatcher._safe_update_display(
             operating_mode="MEMORY" if is_mem_reply else "SPEAKING"
         )
+        if is_greeting:
+            active_dispatcher.maybe_wave_greeting()
         voice.speak(reply)
         active_dispatcher.face_engine.set_voice_state(
             "WAITING", emotion=active_dispatcher.emotion.current_emotion

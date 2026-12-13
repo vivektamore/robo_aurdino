@@ -854,3 +854,30 @@ def test_local_songs_folder_and_robo_voice_singing_fallback_without_youtube(tmp_
     # Emergency STOP also halts any playing music immediately
     disp.emergency_stop()
     assert fake_player.stopped == 2
+
+
+def test_spoken_hello_greeting_waves_hand_when_hardware_connected() -> None:
+    port = FakePhase9SerialPort()
+    dispatcher, _ = _make_3servo_setup(port=port)
+    brain = FakeBrainForIntegration()
+    voice = FakeVoiceForIntegration(["hello", "stop Emma"])
+    port.sent_commands.clear()
+
+    code = emma_main.run_conversation_loop(
+        brain=brain,  # type: ignore[arg-type]
+        voice=voice,  # type: ignore[arg-type]
+        mode="text",
+        dispatcher=dispatcher,
+    )
+    assert code == 0
+    assert brain.calls == ["hello"]
+    assert "DISPLAY_FACE HAPPY" in port.sent_commands
+    assert any(cmd.startswith("SERVO_MOVE LEFT_HAND") for cmd in port.sent_commands)
+
+    # Critical proximity (<10cm) blocks greeting hand wave safely
+    port_crit = FakePhase9SerialPort(distance_reply=b"OK:DISTANCE:6.0\n")
+    disp_crit, _ = _make_3servo_setup(port=port_crit)
+    disp_crit.auto_ultrasonic = True
+    port_crit.sent_commands.clear()
+    assert disp_crit.maybe_wave_greeting() is False
+    assert not any(cmd.startswith("SERVO_MOVE") for cmd in port_crit.sent_commands)
