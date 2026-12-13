@@ -243,12 +243,20 @@ void initServoSlots() {
   }
 }
 
+void detachServoSlot(ServoSlot &slot) {
+  if (slot.attached) {
+    slot.servo.detach();
+    slot.attached = false;
+  }
+  if (slot.pin >= 0) {
+    pinMode(slot.pin, OUTPUT);
+    digitalWrite(slot.pin, LOW);
+  }
+}
+
 void detachAllServos() {
   for (size_t i = 0; i < EMMA_MAX_SERVOS; i++) {
-    if (servoSlots[i].attached) {
-      servoSlots[i].servo.detach();
-      servoSlots[i].attached = false;
-    }
+    detachServoSlot(servoSlots[i]);
   }
 }
 
@@ -1255,10 +1263,7 @@ void handleServoStop(char *args) {
   }
 
   ServoSlot &slot = servoSlots[slotIdx];
-  if (slot.attached) {
-    slot.servo.detach();
-    slot.attached = false;
-  }
+  detachServoSlot(slot);
 
   Serial.print(F("OK:SERVO_STOP:"));
   Serial.println(slot.id);
