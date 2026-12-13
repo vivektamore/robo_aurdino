@@ -728,6 +728,7 @@ def test_sing_song_intent_music_oled_safe_dance_and_obstacle_guard() -> None:
     assert "SERVO_STOP LEFT_HAND" in port.sent_commands
 
     # Legacy firmware without FACE_MUSIC falls back cleanly to HAPPY
+    assert dispatcher.hardware is not None
     orig_send = dispatcher.hardware.send_command
 
     def legacy_send(command: str) -> str:
