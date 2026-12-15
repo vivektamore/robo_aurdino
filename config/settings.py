@@ -82,6 +82,8 @@ class EmmaSettings:
     voice_language: str = "en-US"
     voice_input_mode: str = "auto"
     voice_mic_index: Optional[int] = None
+    voice_energy_threshold: Optional[float] = None
+    weather_city: Optional[str] = None
     arduino_port: Optional[str] = None
     arduino_baud_rate: int = 115200
     arduino_timeout_seconds: float = 2.0
@@ -220,6 +222,12 @@ def load_settings(env_path: Optional[Path] = None) -> EmmaSettings:
         voice_language=os.getenv("VOICE_LANGUAGE", "en-US").strip() or "en-US",
         voice_input_mode=_parse_input_mode(os.getenv("VOICE_INPUT_MODE"), "auto"),
         voice_mic_index=_optional_pin("VOICE_MIC_INDEX"),
+        voice_energy_threshold=(
+            _parse_float(raw_thresh, 300.0, min_value=50.0, max_value=2000.0)
+            if (raw_thresh := os.getenv("VOICE_ENERGY_THRESHOLD", "").strip())
+            else None
+        ),
+        weather_city=(os.getenv("WEATHER_CITY", "").strip() or None),
         arduino_port=arduino_port,
         arduino_baud_rate=max(1, _parse_int(os.getenv("ARDUINO_BAUD_RATE"), 115200)),
         arduino_timeout_seconds=_parse_float(

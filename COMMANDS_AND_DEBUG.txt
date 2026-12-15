@@ -65,8 +65,8 @@ notepad .env
 # Raw HC-SR04 ultrasonic reading (TRIG=6, ECHO=7)
 .\.venv\Scripts\python.exe -c "from config.settings import load_settings; from hardware.emma_hardware import EmmaHardware; from hardware.sensor_controller import SensorController; s = load_settings(); hw = EmmaHardware(settings=s); hw.connect(); hw.ping(); sen = SensorController(hardware=hw, settings=s); sen.initialize_ultrasonic(); print('Raw:', hw.send_command('READ_DISTANCE')); hw.disconnect()"
 
-# Check PyAudio, microphone & cute childish robot speaker TTS (VOICE_STYLE=robo_child)
-.\.venv\Scripts\python.exe -c "import pyaudio; from voice.emma_voice import EmmaVoice; v = EmmaVoice(); print('PyAudio:', pyaudio.__version__, '| Mic:', v.is_microphone_available()); v.speak('Hello! I am EMMA, your little robot friend!')"
+# Check PyAudio, microphone device indices & cute childish robot speaker TTS (VOICE_STYLE=robo_child)
+.\.venv\Scripts\python.exe -c "from voice.emma_voice import EmmaVoice, list_microphones; print('Mics:', list_microphones()); v = EmmaVoice(); print('Default Mic OK:', v.is_microphone_available()); v.speak('Hello! I am EMMA, your little robot friend!')"
 
 # Manage local face profiles (vision/known_faces/)
 .\.venv\Scripts\python.exe -m vision.face_recognition list
@@ -154,8 +154,9 @@ Live Tracking, Camera, Routines & Face Registration:
   Who am I? / check camera               (single snapshot face identification)
   register my face                       (asks name + "yes" consent, auto-captures 5 samples)
 
-Ultrasonic & Status:
+Ultrasonic, Live Weather & Status:
   check distance / what is in front of you / distance check karo
+  what is the weather now / weather in Pune / aaj ka mausam kaisa hai / is it raining
   check status / status / status batao
 
 Memory (Per Recognized Person) & AI Chat:

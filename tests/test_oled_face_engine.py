@@ -882,3 +882,43 @@ def test_spoken_hello_greeting_waves_hand_when_hardware_connected() -> None:
     port_crit.sent_commands.clear()
     assert disp_crit.maybe_wave_greeting() is False
     assert not any(cmd.startswith("SERVO_MOVE") for cmd in port_crit.sent_commands)
+
+
+def test_live_weather_intent_city_parsing_and_oled_updates() -> None:
+    from ai.weather import extract_weather_city
+    from gestures.emma_gestures import recognize_voice_intent
+
+    w1 = recognize_voice_intent("what is the weather now")
+    assert w1 is not None and w1.intent == "CHECK_WEATHER"
+    w2 = recognize_voice_intent("what is the weather in Pune")
+    assert w2 is not None and w2.intent == "CHECK_WEATHER"
+    w3 = recognize_voice_intent("mausam kaisa hai")
+    assert w3 is not None and w3.intent == "CHECK_WEATHER"
+
+    assert extract_weather_city("what is the weather now") is None
+    assert extract_weather_city("what is the weather in Pune") == "Pune"
+
+    def fake_fetcher(url: str):
+        if "geocoding-api.open-meteo.com" in url:
+            return {"results": [{"latitude": 18.52, "longitude": 73.85, "name": "Pune", "country": "India"}]}
+        return {
+            "current": {
+                "temperature_2m": 27.4,
+                "apparent_temperature": 28.0,
+                "relative_humidity_2m": 52,
+                "wind_speed_10m": 11.2,
+                "weather_code": 0,
+            }
+        }
+
+    port = FakePhase9SerialPort()
+    dispatcher, _ = _make_3servo_setup(port=port)
+    reply = dispatcher.perform_check_weather(
+        user_text="what is the weather in Pune",
+        fetcher_fn=fake_fetcher,
+    )
+    assert "Pune, India" in reply
+    assert "27.4 degrees Celsius" in reply
+    assert "clear sky" in reply
+    assert dispatcher.display_controller is not None
+    assert dispatcher.display_controller.get_display_status()["fields"]["MODE"] == "WEATHER"

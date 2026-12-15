@@ -26,6 +26,7 @@ from ai.emma_brain import (
     EmmaBrainConfigError,
     EmmaBrainError,
 )
+from ai.weather import extract_weather_city, fetch_weather_report
 from config.settings import EmmaSettings, load_settings
 from emotion.emma_emotion import EmmaEmotion
 from gestures.emma_gestures import (
@@ -102,6 +103,7 @@ class EmmaCommandDispatcher:
         sleep_fn: Optional[Callable[[float], None]] = None,
         music_player: Optional[LocalAudioPlayer] = None,
         songs_dir: Optional[Path] = None,
+        default_weather_city: Optional[str] = None,
     ) -> None:
         self.hardware = hardware
         self.servo_controller = servo_controller
@@ -126,6 +128,7 @@ class EmmaCommandDispatcher:
         self.music_player: LocalAudioPlayer = (
             music_player if music_player is not None else LocalAudioPlayer(songs_dir=songs_dir)
         )
+        self.default_weather_city: Optional[str] = default_weather_city
         self.last_recognized_names: List[str] = []
         self._obstacle_blocked: bool = False
         self._obstacle_block_reason: str = ""
@@ -188,6 +191,9 @@ class EmmaCommandDispatcher:
 
         if intent_name == "CHECK_DISTANCE":
             return self._handle_check_distance()
+
+        if intent_name == "CHECK_WEATHER":
+            return self.perform_check_weather(user_text="")
 
         if intent_name == "CHECK_CAMERA":
             res = self.check_camera_and_greet(allow_head_greeting=True, force_greet=True)
@@ -472,6 +478,40 @@ class EmmaCommandDispatcher:
     def _handle_check_distance(self) -> str:
         """Read HC-SR04 distance without treating invalid readings as clear."""
         return str(self.refresh_ultrasonic_safety()["message"])
+
+    def perform_check_weather(
+        self,
+        user_text: str = "",
+        default_city: Optional[str] = None,
+        fetcher_fn: Optional[Callable[[str], Dict[str, Any]]] = None,
+    ) -> str:
+        """Fetch live weather for the asked city or auto-location and update OLED."""
+        self.face_engine.set_voice_state("THINKING", emotion="curious", sync_now=False)
+        self._safe_update_display(operating_mode="WEATHER")
+
+        city = extract_weather_city(user_text)
+        fallback_city = default_city if default_city is not None else self.default_weather_city
+        report = fetch_weather_report(
+            city=city,
+            default_city=fallback_city,
+            fetcher_fn=fetcher_fn,
+        )
+        if report.get("ok"):
+            cond = str(report.get("condition", "")).lower()
+            if "thunderstorm" in cond:
+                self.emotion.set_emotion("alert", "Stormy weather alert")
+                self.face_engine.set_voice_state("SPEAKING", emotion="alert", sync_now=False)
+            elif "clear" in cond or "sun" in cond:
+                self.emotion.set_emotion("happy", "Nice clear weather")
+                self.face_engine.set_voice_state("SPEAKING", emotion="happy", sync_now=False)
+            else:
+                self.emotion.set_emotion("curious", "Checked current weather")
+                self.face_engine.set_voice_state("SPEAKING", emotion="curious", sync_now=False)
+        else:
+            self.face_engine.set_voice_state("CONFUSED", emotion="curious", sync_now=False)
+
+        self._safe_update_display(operating_mode="WEATHER")
+        return str(report.get("message") or "I could not check the weather right now.")
 
     def _handle_check_status(self) -> str:
         """Summarize current hardware, servo, and sensor state."""
@@ -1585,16 +1625,25 @@ def setup_hardware_dispatcher(
         except ArduinoHardwareError as exc:
             print(f"[Hardware Warning] Ultrasonic initialization skipped: {exc}")
 
-    try:
-        display.initialize_display()
-        display.update_status(
-            connection_status="ONLINE",
-            servo_controller_status=mover.get_movement_status(),
-            operating_mode="READY",
-        )
-        print("[Hardware] OLED display initialized.")
-    except (DisplayControllerError, ArduinoHardwareError) as exc:
-        print(f"[Hardware Warning] OLED initialization skipped: {exc}")
+    for oled_attempt in range(2):
+        try:
+            display.initialize_display()
+            display.update_status(
+                connection_status="ONLINE",
+                servo_controller_status=mover.get_movement_status(),
+                operating_mode="READY",
+            )
+            print("[Hardware] OLED display initialized.")
+            break
+        except (DisplayControllerError, ArduinoHardwareError) as exc:
+            if oled_attempt == 0:
+                time.sleep(0.35)
+                try:
+                    hw.ping()
+                except ArduinoHardwareError:
+                    pass
+                continue
+            print(f"[Hardware Warning] OLED initialization skipped: {exc}")
 
     dispatcher = EmmaCommandDispatcher(
         hardware=hw,
@@ -1608,6 +1657,7 @@ def setup_hardware_dispatcher(
         ),
         auto_ultrasonic=auto_sensor_enabled,
         camera_index=settings.camera_index,
+        default_weather_city=settings.weather_city,
     )
     if auto_sensor_enabled and sensor.get_sensor_status().get("initialized"):
         dispatcher.refresh_ultrasonic_safety()
@@ -1942,6 +1992,17 @@ def run_conversation_loop(
         if parsed_intent is not None and parsed_intent.intent == "SHOOT_GAG":
             gag_msg = active_dispatcher.fire_shoot_gag(speak_fn=voice.speak)
             voice.speak(gag_msg)
+            active_dispatcher.face_engine.set_voice_state(
+                "WAITING", emotion=active_dispatcher.emotion.current_emotion
+            )
+            continue
+
+        if parsed_intent is not None and parsed_intent.intent == "CHECK_WEATHER":
+            weather_msg = active_dispatcher.perform_check_weather(
+                user_text=user_text,
+                default_city=getattr(getattr(voice, "settings", None), "weather_city", None),
+            )
+            voice.speak(weather_msg)
             active_dispatcher.face_engine.set_voice_state(
                 "WAITING", emotion=active_dispatcher.emotion.current_emotion
             )

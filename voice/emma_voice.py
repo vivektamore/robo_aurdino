@@ -451,6 +451,32 @@ def is_exit_command(text: str) -> bool:
     return normalize_command(text) in EXIT_PHRASES
 
 
+def list_microphones() -> list[dict[str, Any]]:
+    """Return available PyAudio input microphones with their device indices."""
+    try:
+        import pyaudio
+
+        pa = pyaudio.PyAudio()
+        devices: list[dict[str, Any]] = []
+        try:
+            count = pa.get_device_count()
+            for idx in range(count):
+                info = pa.get_device_info_by_index(idx)
+                if int(info.get("maxInputChannels", 0)) > 0:
+                    devices.append(
+                        {
+                            "index": idx,
+                            "name": str(info.get("name", f"Device {idx}")),
+                            "sample_rate": int(float(info.get("defaultSampleRate", 16000))),
+                        }
+                    )
+        finally:
+            pa.terminate()
+        return devices
+    except Exception:
+        return []
+
+
 class EmmaVoice:
     """Handles listening via microphone (with text fallback) and speaking via TTS."""
 
@@ -476,9 +502,9 @@ class EmmaVoice:
         self._on_state_change = on_state_change
 
         if recognizer is None:
-            self._recognizer.pause_threshold = 0.8
-            self._recognizer.phrase_threshold = 0.35
-            self._recognizer.non_speaking_duration = 0.45
+            self._recognizer.pause_threshold = 0.85
+            self._recognizer.phrase_threshold = 0.25
+            self._recognizer.non_speaking_duration = 0.50
             self._recognizer.dynamic_energy_threshold = False
 
     def _notify_state(self, state: str) -> None:
@@ -643,15 +669,23 @@ class EmmaVoice:
 
         try:
             with sr.Microphone(device_index=self.settings.voice_mic_index) as source:
+                fixed_threshold = getattr(self.settings, "voice_energy_threshold", None)
                 current_threshold = getattr(self._recognizer, "energy_threshold", 300)
-                if not self._mic_calibrated or current_threshold > 1200:
+                if fixed_threshold is not None:
+                    self._recognizer.energy_threshold = int(fixed_threshold)
+                    self._mic_calibrated = True
+                elif not self._mic_calibrated or current_threshold > 1200:
                     self._print_fn("EMMA: Adjusting for background noise... please wait.")
-                    self._recognizer.adjust_for_ambient_noise(source, duration=0.6)
+                    self._recognizer.adjust_for_ambient_noise(source, duration=0.4)
                     calibrated = getattr(self._recognizer, "energy_threshold", 300)
                     if isinstance(calibrated, (int, float)):
                         self._recognizer.energy_threshold = int(
-                            max(250.0, min(750.0, float(calibrated)))
+                            max(140.0, min(650.0, float(calibrated)))
                         )
+                    self._print_fn(
+                        f"[Voice] Mic ready (index={self.settings.voice_mic_index}, "
+                        f"threshold={self._recognizer.energy_threshold})."
+                    )
                     self._mic_calibrated = True
 
                 self._print_fn("EMMA: Listening... (speak now)")
@@ -687,7 +721,7 @@ class EmmaVoice:
             and sr_width > 0
         ):
             clip_seconds = len(raw_fn()) / float(sr_rate * sr_width)
-            if clip_seconds < 0.30:
+            if clip_seconds < 0.16:
                 return None
 
         try:

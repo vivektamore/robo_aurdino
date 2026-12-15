@@ -23,6 +23,7 @@ ALLOWED_VOICE_INTENTS = frozenset(
         "RETURN_TO_NEUTRAL",
         "CHECK_DISTANCE",
         "CHECK_STATUS",
+        "CHECK_WEATHER",
         "WAVE_HELLO",
         "WAVE_BOTH_HANDS",
         "CHECK_CAMERA",
@@ -363,6 +364,15 @@ _INTENT_PATTERNS = (
             r"^(?:lower|put\s+down)\s+(?:your\s+)?hands?$",
             r"^hands?\s+down$",
             r"^(?:dono\s+)?(?:hath|haath)\s+niche(?:\s+karo)?$",
+        ),
+    ),
+    (
+        "CHECK_WEATHER",
+        (
+            r"^(?:what(?:\s+is|\s*s)?|how(?:\s+is|\s*s)?|tell\s+me|check|show|get)\s+(?:the\s+)?(?:live\s+|current\s+)?(?:weather|temperature|forecast)(?:\s+.+)?$",
+            r"^(?:weather|temperature|forecast)(?:\s+(?:now|today|report|batao|check\s+karo|in\s+.+|at\s+.+))?$",
+            r"^(?:is\s+it\s+(?:raining|cold|hot|sunny|cloudy))(?:\s+.+)?$",
+            r"^(?:aaj\s+ka\s+)?mausam\s+(?:kaisa\s+hai|batao)(?:\s+.+)?$",
         ),
     ),
 )

@@ -196,3 +196,45 @@ def test_transform_pcm_to_singing_and_voice_sing_melody() -> None:
     v = EmmaVoice(tts_engine=fake_tts, print_fn=lambda _: None)
     assert v.sing("Happy birthday to you!", melody_name="birthday") is True
     assert fake_tts.spoken == ["Happy birthday to you!"]
+
+
+def test_fixed_voice_energy_threshold_skips_ambient_noise_hang(monkeypatch) -> None:
+    import speech_recognition as sr
+
+    class FakeSource:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    class FakeRecognizer:
+        def __init__(self) -> None:
+            self.energy_threshold = 300.0
+            self.adjust_calls = 0
+
+        def adjust_for_ambient_noise(self, source, duration=0.5) -> None:
+            self.adjust_calls += 1
+
+        def listen(self, source, timeout=None, phrase_time_limit=None):
+            return "audio"
+
+        def recognize_google(self, audio, language="en-IN"):
+            return "what is the weather now"
+
+    monkeypatch.setattr(sr, "Microphone", lambda device_index=None: FakeSource())
+    rec = FakeRecognizer()
+    v = EmmaVoice(
+        settings=EmmaSettings(
+            voice_input_mode="voice",
+            voice_language="en-IN",
+            voice_energy_threshold=220.0,
+        ),
+        recognizer=rec,
+        tts_engine=FakeTTSEngine(),
+        print_fn=lambda _: None,
+    )
+    transcript = v.listen_microphone()
+    assert transcript == "what is the weather now"
+    assert rec.adjust_calls == 0
+    assert rec.energy_threshold == 220
