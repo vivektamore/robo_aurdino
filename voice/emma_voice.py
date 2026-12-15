@@ -667,6 +667,20 @@ class EmmaVoice:
             if settle_remaining > 0.0:
                 time.sleep(settle_remaining)
 
+        if (
+            self.settings.voice_mic_index is not None
+            and isinstance(self._recognizer, sr.Recognizer)
+        ):
+            input_mics = list_microphones()
+            if input_mics and self.settings.voice_mic_index not in {
+                m["index"] for m in input_mics
+            }:
+                choices = ", ".join(f"{m['index']}={m['name']}" for m in input_mics[:6])
+                raise EmmaMicrophoneUnavailableError(
+                    f"VOICE_MIC_INDEX={self.settings.voice_mic_index} is an output or "
+                    f"unavailable device. Pick a valid input mic index: {choices}"
+                )
+
         try:
             with sr.Microphone(device_index=self.settings.voice_mic_index) as source:
                 fixed_threshold = getattr(self.settings, "voice_energy_threshold", None)
@@ -722,6 +736,11 @@ class EmmaVoice:
         ):
             clip_seconds = len(raw_fn()) / float(sr_rate * sr_width)
             if clip_seconds < 0.16:
+                self._print_fn(
+                    f"[Voice] Ignored brief noise burst ({clip_seconds:.2f}s); "
+                    "if repeating, increase VOICE_ENERGY_THRESHOLD (e.g. 320)."
+                )
+                time.sleep(0.2)
                 return None
 
         try:

@@ -238,3 +238,38 @@ def test_fixed_voice_energy_threshold_skips_ambient_noise_hang(monkeypatch) -> N
     assert transcript == "what is the weather now"
     assert rec.adjust_calls == 0
     assert rec.energy_threshold == 220
+
+
+def test_brief_mic_noise_burst_logs_warning_and_returns_none(monkeypatch) -> None:
+    import speech_recognition as sr
+
+    class FakeSource:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    class FakeShortAudio:
+        sample_rate = 16000
+        sample_width = 2
+
+        def get_raw_data(self) -> bytes:
+            return b"\x00\x00" * 800  # 0.05s clip
+
+    class FakeRecognizer:
+        energy_threshold = 220
+
+        def listen(self, source, timeout=None, phrase_time_limit=None):
+            return FakeShortAudio()
+
+    monkeypatch.setattr(sr, "Microphone", lambda device_index=None: FakeSource())
+    printed: List[str] = []
+    v = EmmaVoice(
+        settings=EmmaSettings(voice_input_mode="voice", voice_energy_threshold=220.0),
+        recognizer=FakeRecognizer(),
+        tts_engine=FakeTTSEngine(),
+        print_fn=printed.append,
+    )
+    assert v.listen_microphone() is None
+    assert any("Ignored brief noise burst" in line for line in printed)
