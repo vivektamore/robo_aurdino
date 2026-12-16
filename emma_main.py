@@ -717,18 +717,24 @@ class EmmaCommandDispatcher:
                 servos = st.get("servos", {})
                 if "HEAD" in servos:
                     head_info = servos["HEAD"]
-                    neutral = int(head_info.get("neutral_angle", 90))
-                    min_a = int(head_info.get("min_angle", 70))
-                    max_a = int(head_info.get("max_angle", 110))
-                    if gaze == "RIGHT":
-                        turn_target = max(min_a, neutral - 12)
-                        if turn_target != neutral:
-                            self.movement_controller.look_right(angle=turn_target)
+                    if head_info.get("continuous"):
+                        if gaze == "RIGHT":
+                            self.movement_controller.look_right()
+                        elif gaze == "LEFT":
+                            self.movement_controller.look_left()
                     else:
-                        turn_target = min(max_a, neutral + 12)
-                        if turn_target != neutral:
-                            self.movement_controller.look_left(angle=turn_target)
-                    self.movement_controller.look_straight()
+                        neutral = int(head_info.get("neutral_angle", 90))
+                        min_a = int(head_info.get("min_angle", 70))
+                        max_a = int(head_info.get("max_angle", 110))
+                        if gaze == "RIGHT":
+                            turn_target = max(min_a, neutral - 12)
+                            if turn_target != neutral:
+                                self.movement_controller.look_right(angle=turn_target)
+                        else:
+                            turn_target = min(max_a, neutral + 12)
+                            if turn_target != neutral:
+                                self.movement_controller.look_left(angle=turn_target)
+                        self.movement_controller.look_straight()
                     self.face_engine.set_gaze("CENTER", sync_now=False)
             except (
                 MovementConflictError,
@@ -829,6 +835,8 @@ class EmmaCommandDispatcher:
         tracking_state = {
             "last_head_move": 0.0,
             "last_sensor_check": 0.0,
+            "last_oled_sync": 0.0,
+            "last_gaze": "CENTER",
         }
         self.emotion.set_emotion("curious", "Copy-me face tracking active")
         self.face_engine.set_voice_state("LISTENING", emotion="curious", sync_now=False)
@@ -854,6 +862,18 @@ class EmmaCommandDispatcher:
                 speak_fn(greeting)
 
             now = time.monotonic()
+            gaze = "CENTER"
+            if x_ratio is not None:
+                if x_ratio < 0.38:
+                    gaze = "LEFT"
+                elif x_ratio > 0.62:
+                    gaze = "RIGHT"
+            self.face_engine.set_gaze(gaze, sync_now=False)
+            if gaze != tracking_state["last_gaze"] or (now - tracking_state["last_oled_sync"]) >= 0.5:
+                tracking_state["last_gaze"] = gaze
+                tracking_state["last_oled_sync"] = now
+                self._safe_update_display(operating_mode="COPY_ME")
+
             if (
                 self.auto_ultrasonic
                 and self._is_connected()
@@ -892,24 +912,32 @@ class EmmaCommandDispatcher:
                     return
                 head_info = servos["HEAD"]
                 if head_info.get("continuous"):
-                    return
-                min_a = int(head_info.get("min_angle", 70))
-                max_a = int(head_info.get("max_angle", 110))
-                cur_a = int(head_info.get("current_angle", 90))
-
-                targets = self.movement_controller.targets
-                left_dir = 1 if targets.head_left_angle >= targets.head_right_angle else -1
-                step_deg = max(2, min(8, int(round(abs(offset) * 20))))
-                signed_step = step_deg * left_dir if offset > 0 else -step_deg * left_dir
-                next_angle = max(min_a, min(max_a, cur_a + signed_step))
-                if next_angle == cur_a:
-                    return
-
-                tracking_state["last_head_move"] = now
-                if offset > 0:
-                    self.movement_controller.look_left(angle=next_angle, speed_deg_per_sec=60.0)
+                    # Continuous 360 servos pulse briefly toward the face and immediately stop/detach.
+                    if (now - tracking_state["last_head_move"]) < 0.65 or abs(offset) < 0.12:
+                        return
+                    tracking_state["last_head_move"] = now
+                    if offset > 0:
+                        self.movement_controller.look_left()
+                    else:
+                        self.movement_controller.look_right()
                 else:
-                    self.movement_controller.look_right(angle=next_angle, speed_deg_per_sec=60.0)
+                    min_a = int(head_info.get("min_angle", 70))
+                    max_a = int(head_info.get("max_angle", 110))
+                    cur_a = int(head_info.get("current_angle", 90))
+
+                    targets = self.movement_controller.targets
+                    left_dir = 1 if targets.head_left_angle >= targets.head_right_angle else -1
+                    step_deg = max(2, min(8, int(round(abs(offset) * 20))))
+                    signed_step = step_deg * left_dir if offset > 0 else -step_deg * left_dir
+                    next_angle = max(min_a, min(max_a, cur_a + signed_step))
+                    if next_angle == cur_a:
+                        return
+
+                    tracking_state["last_head_move"] = now
+                    if offset > 0:
+                        self.movement_controller.look_left(angle=next_angle, speed_deg_per_sec=60.0)
+                    else:
+                        self.movement_controller.look_right(angle=next_angle, speed_deg_per_sec=60.0)
                 self._safe_update_display(
                     connection_status="ONLINE",
                     servo_controller_status=self.movement_controller.get_movement_status(),

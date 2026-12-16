@@ -559,7 +559,17 @@ class FaceRecognizer:
             }
 
         best_result = self._match_embedding(embedding)
-        if best_result["matched"] or face_box is None or not isinstance(image, np.ndarray):
+        if best_result["matched"] or not isinstance(image, np.ndarray):
+            return best_result
+
+        # Also check a horizontally flipped face crop when yaw/mirror orientation lowers similarity.
+        if face_box is None:
+            flip_crop = cv2.flip(image, 1)
+            flip_emb = extract_face_embedding(flip_crop, face_box=None)
+            if flip_emb is not None:
+                flip_res = self._match_embedding(flip_emb)
+                if flip_res["confidence"] > best_result["confidence"]:
+                    best_result = flip_res
             return best_result
 
         # Compensate for Haar bounding-box scale/position jitter by checking slightly
@@ -567,7 +577,7 @@ class FaceRecognizer:
         x, y, w, h = face_box
         img_h, img_w = image.shape[:2]
         candidates: List[FaceBox] = []
-        for pad_ratio in (-0.06, 0.06):
+        for pad_ratio in (-0.06, 0.06, -0.10, 0.10):
             dx = int(round(w * pad_ratio))
             dy = int(round(h * pad_ratio))
             candidates.append((x - dx, y - dy, w + 2 * dx, h + 2 * dy))
@@ -575,6 +585,20 @@ class FaceRecognizer:
         shift_y = max(2, int(round(h * 0.05)))
         for sx, sy in ((-shift_x, 0), (shift_x, 0), (0, -shift_y), (0, shift_y)):
             candidates.append((x + sx, y + sy, w, h))
+
+        nx0 = max(0, x)
+        ny0 = max(0, y)
+        nw0 = min(img_w - nx0, w)
+        nh0 = min(img_h - ny0, h)
+        if nw0 >= 12 and nh0 >= 12:
+            primary_crop = image[ny0 : ny0 + nh0, nx0 : nx0 + nw0]
+            flip_emb = extract_face_embedding(cv2.flip(primary_crop, 1), face_box=None)
+            if flip_emb is not None:
+                flip_res = self._match_embedding(flip_emb)
+                if flip_res["confidence"] > best_result["confidence"]:
+                    best_result = flip_res
+                if best_result["matched"]:
+                    return best_result
 
         for cx, cy, cw, ch in candidates:
             nx = max(0, cx)

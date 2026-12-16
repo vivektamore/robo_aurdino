@@ -188,7 +188,7 @@ def detect_faces(frame: Any, face_detector: Any) -> List[FaceBox]:
             raw_faces = face_detector.detectMultiScale(
                 eq,
                 scaleFactor=1.1,
-                minNeighbors=4,
+                minNeighbors=3,
                 minSize=(36, 36),
             )
         except Exception:

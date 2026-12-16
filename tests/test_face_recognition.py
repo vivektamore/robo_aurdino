@@ -238,3 +238,42 @@ def test_recognize_face_handles_shifted_box_and_upgrades_saved_crops(tmp_path: P
     assert match["matched"] is True
     assert match["name"] == "Dhurvin"
     assert marker.exists() is True
+
+
+def test_recognize_face_matches_horizontally_flipped_and_scaled_asymmetric_crop(
+    tmp_path: Path,
+) -> None:
+    known_dir = tmp_path / "known_faces"
+    # Asymmetric face pattern (one eye darker + cheek mark on left)
+    asym = _make_face_a(80)
+    cv2.rectangle(asym, (16, 42), (30, 56), (40, 40, 40), -1)
+    cv2.circle(asym, (24, 28), 6, (230, 230, 230), -1)
+
+    register_face(
+        name="Esha",
+        consent_given=True,
+        known_faces_dir=known_dir,
+        samples=[asym],
+    )
+
+    # Mirrored webcam crop inside a larger frame with a slightly wider Haar box
+    frame = np.full((180, 180, 3), 120, dtype=np.uint8)
+    frame[50:130, 50:130] = cv2.flip(asym, 1)
+
+    flipped_match = recognize_face(
+        frame,
+        face_box=(50, 50, 80, 80),
+        known_faces_dir=known_dir,
+        threshold=0.78,
+    )
+    assert flipped_match["matched"] is True
+    assert flipped_match["name"] == "Esha"
+
+    # Distinct face must still be rejected as Unknown
+    other_match = recognize_face(
+        _make_face_b(80),
+        known_faces_dir=known_dir,
+        threshold=0.78,
+    )
+    assert other_match["matched"] is False
+    assert other_match["name"] == "Unknown"

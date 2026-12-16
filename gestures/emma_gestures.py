@@ -110,7 +110,7 @@ _INTENT_PATTERNS = (
         "MOVE_LEFT_HAND",
         (
             r"^(?:move|raise|lift|wave|extend|put\s+up)\s+(?:your\s+)?left(?:\s+(?:hand|hands|arm|arms|handle))?$",
-            r"^(?:move|raise|lift|wave|extend|put\s+up)\s+(?:hand|hands|arm|arms)\s+left$",
+            r"^(?:move|raise|lift|wave|extend|put\s+up)\s+(?:your\s+)?(?:hand|hands|arm|arms)\s+left$",
             r"^left\s+(?:hand|hands|arm|arms)(?:\s+(?:up|move|wave))?$",
             r"^(?:apna\s+|apni\s+)?(?:left|baya|bayan)\s+(?:hath|haath|hand|arm)(?:\s+(?:ko|ke))?\s+(?:upar|up|uthao|uthhao)(?:\s+(?:ki\s+taraf\s+)?(?:karo|kar|kardo|karna|uthao|uthhao))?$",
             r"^(?:left|baya|bayan)\s+(?:hath|haath)\s+(?:hilao|hila|move\s+karo)$",
@@ -120,7 +120,7 @@ _INTENT_PATTERNS = (
         "MOVE_RIGHT_HAND",
         (
             r"^(?:move|raise|lift|wave|extend|put\s+up)\s+(?:your\s+)?right(?:\s+(?:hand|hands|arm|arms|handle))?$",
-            r"^(?:move|raise|lift|wave|extend|put\s+up)\s+(?:hand|hands|arm|arms)\s+right$",
+            r"^(?:move|raise|lift|wave|extend|put\s+up)\s+(?:your\s+)?(?:hand|hands|arm|arms)\s+right$",
             r"^right\s+(?:hand|hands|arm|arms)(?:\s+(?:up|move|wave))?$",
             r"^(?:apna\s+|apni\s+)?(?:right|daya|dayan)\s+(?:hath|haath|hand|arm)(?:\s+(?:ko|ke))?\s+(?:upar|up|uthao|uthhao)(?:\s+(?:ki\s+taraf\s+)?(?:karo|kar|kardo|karna|uthao|uthhao))?$",
             r"^(?:right|daya|dayan)\s+(?:hath|haath)\s+(?:hilao|hila|move\s+karo)$",

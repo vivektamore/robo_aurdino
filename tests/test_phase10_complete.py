@@ -120,3 +120,77 @@ def test_phase10_complete_integration_no_movement_on_unknown_face() -> None:
     assert brain.summary_saved is True
     assert port.safe_stopped is True
     assert any("mood is" in msg for msg in voice.spoken)
+
+
+def test_track_face_copy_me_pulses_continuous_head_servo(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from hardware.display_controller import DisplayController, initialize_display
+    from hardware.emma_hardware import EmmaHardware
+    from hardware.movement_controller import (
+        JointMovementTargets,
+        MovementController,
+        build_joint_servo_configs,
+    )
+    from hardware.sensor_controller import SensorController, initialize_ultrasonic
+    from hardware.servo_controller import ServoController, initialize_servos
+
+    fake_port = FakePhase9SerialPort()
+    settings = EmmaSettings(
+        arduino_port="COM3",
+        head_pin=9,
+        head_min_angle=70,
+        head_max_angle=110,
+        head_neutral_angle=90,
+        head_left_angle=110,
+        head_right_angle=70,
+        head_continuous=True,
+        head_pulse_seconds=0.12,
+        ultrasonic_trig_pin=6,
+        ultrasonic_echo_pin=7,
+    )
+    hw = EmmaHardware(settings=settings, boot_wait=0.0, serial_factory=lambda **kw: fake_port)
+    hw.connect()
+    servo_ctrl = ServoController(hardware=hw, settings=settings, sleep_fn=lambda _d: None)
+    initialize_servos(servo_ctrl, build_joint_servo_configs(settings))
+    mover = MovementController(
+        servo_controller=servo_ctrl,
+        settings=settings,
+        targets=JointMovementTargets.from_settings(settings),
+    )
+    sensor = SensorController(hardware=hw, settings=settings)
+    initialize_ultrasonic(sensor)
+    display = DisplayController(hardware=hw, settings=settings)
+    initialize_display(display)
+
+    dispatcher = emma_main.EmmaCommandDispatcher(
+        hardware=hw,
+        servo_controller=servo_ctrl,
+        movement_controller=mover,
+        sensor_controller=sensor,
+        display_controller=display,
+    )
+
+    clock = {"t": 10.0}
+    monkeypatch.setattr(emma_main.time, "monotonic", lambda: clock["t"])
+
+    class FakeCopyVision:
+        def __init__(self, **kwargs: Any) -> None:
+            self.cb = kwargs.get("on_faces_detected")
+
+        def run(self, max_frames: int | None = None) -> int:
+            # Frame 1: face on left -> head pulses left (110) then stops
+            self.cb([], 1, 0.15)
+            # Frame 2 (after cooldown): face on right -> head pulses right (70) then stops
+            clock["t"] += 1.0
+            self.cb([], 1, 0.85)
+            return 2
+
+    monkeypatch.setattr(emma_main, "EmmaVision", FakeCopyVision)
+
+    reply = dispatcher.track_face_copy_me(max_frames=2)
+    assert reply == "Stopped copying your face movement."
+    assert "SERVO_INIT HEAD 9 70 110 110" in fake_port.sent_commands
+    assert "SERVO_INIT HEAD 9 70 110 70" in fake_port.sent_commands
+    assert fake_port.sent_commands.count("SERVO_STOP HEAD") >= 2
+    assert dispatcher.face_engine.get_snapshot().gaze == "CENTER"
