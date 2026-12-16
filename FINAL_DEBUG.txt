@@ -1,0 +1,101 @@
+====================================================================
+EMMA AI ROBOT - FINAL DEBUG, CALIBRATION & RUN GUIDE
+====================================================================
+
+1. SETUP & SYNC (RUN INSIDE EMMA_AI_ROBOT FOLDER)
+--------------------------------------------------
+git pull origin main
+
+# Find your real USB Arduino COM port (look for "USB-SERIAL CH340", ignore Bluetooth ports)
+.\.venv\Scripts\python.exe -c "from hardware.emma_hardware import list_available_ports; print(list_available_ports())"
+
+# Upload latest Arduino firmware (replace COM5 with COM3 if on Lenovo laptop)
+& "C:\Program Files\Arduino IDE\resources\app\lib\backend\resources\arduino-cli.exe" compile --upload --fqbn arduino:avr:uno -p COM5 --libraries "$env:LOCALAPPDATA\Arduino15\libraries" "arduino\emma_arduino"
+
+
+2. RUN ALL AUTOMATED TESTS (NO HARDWARE REQUIRED)
+-------------------------------------------------
+.\.venv\Scripts\python.exe -m pytest tests -v
+
+
+3. CHECK MIC, VOICE & WEATHER
+-----------------------------
+# List ONLY active input microphones (never speaker outputs)
+.\.venv\Scripts\python.exe -c "from voice.emma_voice import list_microphones; [print(m['index'], '->', m['name']) for m in list_microphones()]"
+
+# Test speaker (EMO robo_child voice) & singing voice
+.\.venv\Scripts\python.exe -c "from voice.emma_voice import EmmaVoice; v=EmmaVoice(); v.speak('Hello! I am EMMA!'); v.sing('Happy birthday to you!', melody_name='birthday')"
+
+# Test microphone index from step above (replace 1 with your index)
+.\.venv\Scripts\python.exe -c "from config.settings import EmmaSettings; from voice.emma_voice import EmmaVoice; v=EmmaVoice(settings=EmmaSettings(voice_input_mode='voice', voice_mic_index=1, voice_energy_threshold=300, voice_language='en-IN')); print('Heard:', v.listen_microphone())"
+
+# Test live weather directly
+.\.venv\Scripts\python.exe -c "from ai.weather import fetch_weather_report; print(fetch_weather_report(city='Mumbai'))"
+
+
+4. SERVO MOTOR CALIBRATION & INDIVIDUAL TESTS (360-DEG PULSES)
+--------------------------------------------------------------
+# Note: All 3 motors use *_MODE=360 timed pulses so they stop/detach cleanly (`OUTPUT LOW`).
+# If Left & Right arms travel different amounts, keep LEFT_HAND_PULSE_SECONDS and
+# RIGHT_HAND_PULSE_SECONDS equal first (e.g. 0.20), then tweak +/-0.02s.
+# If an arm moves the opposite direction, swap 120 <-> 60 for *_ACTIVE_ANGLE.
+
+# Check Arduino + all 3 servos + OLED + sensor health
+.\.venv\Scripts\python.exe emma_main.py --check --enable-hardware
+
+# Test LEFT_HAND (D10) wave pulse
+.\.venv\Scripts\python.exe -c "from config.settings import load_settings; from hardware.emma_hardware import EmmaHardware; from hardware.servo_controller import ServoConfig, ServoController; s=load_settings(); hw=EmmaHardware(settings=s, timeout=4.0, boot_wait=3.0); hw.connect(); hw.ping(); sc=ServoController(hardware=hw, settings=s); sc.initialize_servos([ServoConfig(servo_id='LEFT_HAND', pin=10, min_angle=60, max_angle=120, neutral_angle=90, continuous=True, pulse_seconds=s.left_hand_pulse_seconds)]); print('Up:', sc.pulse_servo('LEFT_HAND', s.left_hand_active_angle)); print('Down:', sc.pulse_servo('LEFT_HAND', 180 - s.left_hand_active_angle)); sc.stop_all_servos(); hw.disconnect()"
+
+# Test RIGHT_HAND (D11) wave pulse
+.\.venv\Scripts\python.exe -c "from config.settings import load_settings; from hardware.emma_hardware import EmmaHardware; from hardware.servo_controller import ServoConfig, ServoController; s=load_settings(); hw=EmmaHardware(settings=s, timeout=4.0, boot_wait=3.0); hw.connect(); hw.ping(); sc=ServoController(hardware=hw, settings=s); sc.initialize_servos([ServoConfig(servo_id='RIGHT_HAND', pin=11, min_angle=60, max_angle=120, neutral_angle=90, continuous=True, pulse_seconds=s.right_hand_pulse_seconds)]); print('Up:', sc.pulse_servo('RIGHT_HAND', s.right_hand_active_angle)); print('Down:', sc.pulse_servo('RIGHT_HAND', 180 - s.right_hand_active_angle)); sc.stop_all_servos(); hw.disconnect()"
+
+# Test HEAD (D9) left/right pulse
+.\.venv\Scripts\python.exe -c "from config.settings import load_settings; from hardware.emma_hardware import EmmaHardware; from hardware.servo_controller import ServoConfig, ServoController; s=load_settings(); hw=EmmaHardware(settings=s, timeout=4.0, boot_wait=3.0); hw.connect(); hw.ping(); sc=ServoController(hardware=hw, settings=s); sc.initialize_servos([ServoConfig(servo_id='HEAD', pin=9, min_angle=70, max_angle=110, neutral_angle=90, continuous=True, pulse_seconds=s.head_pulse_seconds)]); print('Left:', sc.pulse_servo('HEAD', s.head_left_angle)); print('Right:', sc.pulse_servo('HEAD', s.head_right_angle)); sc.stop_all_servos(); hw.disconnect()"
+
+
+5. OLED (0x3C) & HC-SR04 ULTRASONIC (D6/D7) DEBUG
+-------------------------------------------------
+# I2C scan + OLED display check (A4=SDA, A5=SCL)
+.\.venv\Scripts\python.exe -c "from config.settings import load_settings; from hardware.emma_hardware import EmmaHardware; from hardware.display_controller import DisplayController; s=load_settings(); hw=EmmaHardware(settings=s, timeout=4.0, boot_wait=3.0); hw.connect(); print('PING:', hw.ping()); print('I2C:', hw.send_command('I2C_SCAN')); d=DisplayController(hardware=hw, settings=s); print('INIT:', d.initialize_display()); hw.disconnect()"
+
+# Showcase all 21 OLED animated expressions
+.\.venv\Scripts\python.exe -c "import time; from config.settings import load_settings; from emma_main import setup_hardware_dispatcher; disp=setup_hardware_dispatcher(load_settings(), enable_hardware=True); d=disp.display_controller; exprs=('NORMAL','HAPPY','CURIOUS','LISTENING','THINKING','ALERT','CONFUSED','SLEEP','HANDS_UP','BULLET','CRACK','RPS_ROCK','RPS_PAPER','RPS_SCISSORS','EXERCISE','TEA_TIME','READING','EATING','PAINTING','WATCH_TV','MUSIC'); [ (d.set_face_expression(e, force=True), d.update_field('MODE', e[:14]), print('OLED:', e), time.sleep(2.5)) for e in exprs ]; d.set_face_expression('NORMAL', force=True); d.trigger_blink(); d.update_field('MODE', 'READY'); time.sleep(1.0); disp.hardware.disconnect()"
+
+# Test HC-SR04 distance reading (TRIG=D6, ECHO=D7)
+.\.venv\Scripts\python.exe -c "from config.settings import load_settings; from emma_main import setup_hardware_dispatcher; disp=setup_hardware_dispatcher(load_settings(), enable_hardware=True); print('Dist:', disp.refresh_ultrasonic_safety()); disp.hardware and disp.hardware.disconnect()"
+
+
+6. FACE RECOGNITION PROFILES
+----------------------------
+.\.venv\Scripts\python.exe -m vision.face_recognition list
+.\.venv\Scripts\python.exe -m vision.face_recognition register "Person Name" --auto
+.\.venv\Scripts\python.exe -m vision.face_recognition delete "Person Name"
+
+
+7. START EMMA ROBOT (MAIN COMMANDS)
+-----------------------------------
+# Voice Mode (Hardware + Vision)
+.\.venv\Scripts\python.exe emma_main.py --enable-hardware --enable-vision --mode voice
+
+# Text Mode (Keyboard input + Robo voice reply)
+.\.venv\Scripts\python.exe emma_main.py --enable-hardware --enable-vision --mode text
+
+# Add --auto-sensor if HC-SR04 D6/D7 is wired and verified
+.\.venv\Scripts\python.exe emma_main.py --enable-hardware --enable-vision --auto-sensor --mode voice
+
+# Camera Hand Wave & Finger-Gun Mode
+.\.venv\Scripts\python.exe emma_main.py --enable-hardware --gesture-vision
+
+
+8. TROUBLESHOOTING QUICK FIXES
+------------------------------
+- PermissionError / Access denied on COMx:
+  Close Arduino IDE Serial Monitor and run: Stop-Process -Name python* -Force
+- Movement blocked for safety (ultrasonic sensor timeout):
+  Check D6(TRIG)/D7(ECHO) wiring, or set AUTO_ULTRASONIC=false in .env.
+- Listening... loops or ignores speech:
+  Verify VOICE_MIC_INDEX matches an INPUT index from list_microphones() (not Output!),
+  and adjust VOICE_ENERGY_THRESHOLD (e.g. 250-380).
+- Servos spin unevenly or Arduino resets on move:
+  Remove Sensor Shield V5.0 SEL jumper, use external regulated 5-6V 2A+ PSU with common GND,
+  and match LEFT_HAND_PULSE_SECONDS / RIGHT_HAND_PULSE_SECONDS (e.g. 0.20 and 0.20).

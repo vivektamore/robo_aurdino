@@ -326,14 +326,32 @@ class EmmaCommandDispatcher:
         self._safe_update_display(operating_mode="MOVING")
 
         try:
+            raw_lower = intent.raw_text.lower()
+            servos_map = self.movement_controller.get_movement_status().get("servos", {})
             if intent_name == "MOVE_LEFT_HAND":
-                state = self.movement_controller.move_left_hand()
-                self.face_engine.set_gaze("LEFT", sync_now=False)
-                msg = f"Moved left hand to {state['current_angle']} degrees."
+                if (
+                    "wave" in raw_lower
+                    and servos_map.get("LEFT_HAND", {}).get("continuous")
+                ):
+                    state = self.movement_controller.wave_hello(servo_id="LEFT_HAND")
+                    self.face_engine.set_gaze("LEFT", sync_now=False)
+                    msg = "Waved left hand!"
+                else:
+                    state = self.movement_controller.move_left_hand()
+                    self.face_engine.set_gaze("LEFT", sync_now=False)
+                    msg = f"Moved left hand to {state['current_angle']} degrees."
             elif intent_name == "MOVE_RIGHT_HAND":
-                state = self.movement_controller.move_right_hand()
-                self.face_engine.set_gaze("RIGHT", sync_now=False)
-                msg = f"Moved right hand to {state['current_angle']} degrees."
+                if (
+                    "wave" in raw_lower
+                    and servos_map.get("RIGHT_HAND", {}).get("continuous")
+                ):
+                    state = self.movement_controller.wave_hello(servo_id="RIGHT_HAND")
+                    self.face_engine.set_gaze("RIGHT", sync_now=False)
+                    msg = "Waved right hand!"
+                else:
+                    state = self.movement_controller.move_right_hand()
+                    self.face_engine.set_gaze("RIGHT", sync_now=False)
+                    msg = f"Moved right hand to {state['current_angle']} degrees."
             elif intent_name == "LOOK_LEFT":
                 state = self.movement_controller.look_left()
                 self.face_engine.set_gaze("LEFT", sync_now=False)

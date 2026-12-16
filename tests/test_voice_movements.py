@@ -521,3 +521,52 @@ def test_servo_init_retries_transient_timeout_and_allows_reinit() -> None:
     reply = dispatcher.handle_user_input("initialize servos")
     assert reply is not None and "Initialized servos:" in reply
     assert servo_ctrl.emergency_stopped is False
+
+
+def test_wave_left_and_right_hand_on_360_servos_run_full_wave_cycle() -> None:
+    port = FakePhase9SerialPort()
+    settings = EmmaSettings(
+        arduino_port="COM3",
+        left_hand_pin=10,
+        left_hand_min_angle=60,
+        left_hand_max_angle=120,
+        left_hand_neutral_angle=90,
+        left_hand_active_angle=120,
+        left_hand_continuous=True,
+        left_hand_pulse_seconds=0.05,
+        right_hand_pin=11,
+        right_hand_min_angle=60,
+        right_hand_max_angle=120,
+        right_hand_neutral_angle=90,
+        right_hand_active_angle=60,
+        right_hand_continuous=True,
+        right_hand_pulse_seconds=0.05,
+    )
+    hw = EmmaHardware(settings=settings, boot_wait=0.0, serial_factory=lambda **kw: port)
+    hw.connect()
+    servo_ctrl = ServoController(hardware=hw, settings=settings, sleep_fn=lambda _d: None)
+    initialize_servos(servo_ctrl, build_joint_servo_configs(settings))
+    mover = MovementController(servo_controller=servo_ctrl, settings=settings)
+    dispatcher = emma_main.EmmaCommandDispatcher(
+        hardware=hw,
+        servo_controller=servo_ctrl,
+        movement_controller=mover,
+    )
+
+    port.sent_commands.clear()
+    left_wave_reply = dispatcher.handle_user_input("wave left hand")
+    assert left_wave_reply == "Waved left hand!"
+    assert "SERVO_INIT LEFT_HAND 10 60 120 120" in port.sent_commands
+    assert "SERVO_INIT LEFT_HAND 10 60 120 60" in port.sent_commands
+
+    port.sent_commands.clear()
+    right_wave_reply = dispatcher.handle_user_input("wave hand right")
+    assert right_wave_reply == "Waved right hand!"
+    assert "SERVO_INIT RIGHT_HAND 11 60 120 60" in port.sent_commands
+    assert "SERVO_INIT RIGHT_HAND 11 60 120 120" in port.sent_commands
+
+    port.sent_commands.clear()
+    move_reply = dispatcher.handle_user_input("move left hand")
+    assert move_reply == "Moved left hand to 120 degrees."
+    assert "SERVO_INIT LEFT_HAND 10 60 120 120" in port.sent_commands
+    assert "SERVO_INIT LEFT_HAND 10 60 120 60" not in port.sent_commands
