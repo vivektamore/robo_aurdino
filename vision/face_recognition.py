@@ -159,6 +159,16 @@ def extract_face_embedding(
     except Exception:
         normalized_face = cv2.equalizeHist(normalized_face)
 
+    # Coarse 8x8 mean-centered layout (64 dims): tolerant to slight alignment shifts.
+    patch_coarse = cv2.resize(normalized_face, (8, 8), interpolation=cv2.INTER_AREA).astype(np.float32)
+    coarse_vec = patch_coarse.flatten()
+    coarse_vec = coarse_vec - float(coarse_vec.mean())
+    coarse_norm = float(np.linalg.norm(coarse_vec))
+    if coarse_norm <= 1e-6:
+        return None
+    coarse_vec = coarse_vec / coarse_norm
+
+    # Fine 16x16 mean-centered layout (256 dims).
     patch = cv2.resize(
         normalized_face,
         (EMBEDDING_PATCH_SIZE, EMBEDDING_PATCH_SIZE),
@@ -171,16 +181,38 @@ def extract_face_embedding(
         return None
     patch_vec = patch_vec / patch_norm
 
-    # 2. Spatial 4x4 grid intensity histograms (captures local shading distribution).
-    hist_parts: List[np.ndarray] = []
+    # Local 4x4 Sobel edge-orientation histograms (128 dims): lighting-invariant facial structure.
+    gx = cv2.Sobel(normalized_face, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(normalized_face, cv2.CV_32F, 0, 1, ksize=3)
+    mag, ang = cv2.cartToPolar(gx, gy, angleInDegrees=True)
+    hog_parts: List[np.ndarray] = []
     cell_size = 16  # 64 / 4
+    for row in range(4):
+        for col in range(4):
+            cell_mag = mag[
+                row * cell_size : (row + 1) * cell_size,
+                col * cell_size : (col + 1) * cell_size,
+            ]
+            cell_ang = ang[
+                row * cell_size : (row + 1) * cell_size,
+                col * cell_size : (col + 1) * cell_size,
+            ] % 180.0
+            hog_hist, _ = np.histogram(cell_ang, bins=8, range=(0.0, 180.0), weights=cell_mag)
+            hog_parts.append(hog_hist.astype(np.float32))
+    hog_vec = np.concatenate(hog_parts)
+    hog_norm = float(np.linalg.norm(hog_vec))
+    if hog_norm > 1e-6:
+        hog_vec = hog_vec / hog_norm
+
+    # Spatial 4x4 grid intensity histograms (64 dims): 64 + 256 + 128 + 64 = 512 dims total.
+    hist_parts: List[np.ndarray] = []
     for row in range(4):
         for col in range(4):
             cell = normalized_face[
                 row * cell_size : (row + 1) * cell_size,
                 col * cell_size : (col + 1) * cell_size,
             ]
-            hist, _ = np.histogram(cell, bins=16, range=(0, 256))
+            hist, _ = np.histogram(cell, bins=4, range=(0, 256))
             hist_parts.append(hist.astype(np.float32))
 
     hist_vec = np.concatenate(hist_parts)
@@ -188,8 +220,10 @@ def extract_face_embedding(
     if hist_norm > 1e-6:
         hist_vec = hist_vec / hist_norm
 
-    # Blend structural layout with spatial histograms for shift-tolerant matching.
-    combined = np.concatenate([patch_vec * 0.70, hist_vec * 0.30]).astype(np.float32)
+    # Blend edge geometry with multi-scale layout for pose/lighting tolerance.
+    combined = np.concatenate(
+        [coarse_vec * 0.25, patch_vec * 0.15, hog_vec * 0.45, hist_vec * 0.15]
+    ).astype(np.float32)
     total_norm = float(np.linalg.norm(combined))
     if total_norm <= 1e-6:
         return None
@@ -434,10 +468,11 @@ class FaceRecognizer:
         """Load local `.npy` embeddings for one profile, upgrading saved crops if needed."""
         profile_dir = self.known_faces_dir / profile_id
         sample_path = profile_dir / SAMPLES_FILENAME
-        marker_path = profile_dir / ".emb_v2"
+        marker_v2 = profile_dir / ".emb_v2"
+        marker_v3 = profile_dir / ".emb_v3"
 
         # If saved crop PNGs exist from an earlier embedding formula, refresh in-memory/disk cleanly.
-        if sample_path.exists() and not marker_path.exists():
+        if sample_path.exists() and (not marker_v3.exists() or not marker_v2.exists()):
             crop_paths = sorted(profile_dir.glob("sample_*.png"))
             if crop_paths:
                 rebuilt: List[np.ndarray] = []
@@ -451,7 +486,8 @@ class FaceRecognizer:
                     arr = np.stack(rebuilt).astype(np.float32)
                     try:
                         np.save(sample_path, arr, allow_pickle=False)
-                        marker_path.write_text("v2", encoding="utf-8")
+                        marker_v2.write_text("v2", encoding="utf-8")
+                        marker_v3.write_text("v3", encoding="utf-8")
                     except OSError:
                         pass
                     return arr
@@ -723,6 +759,7 @@ class FaceRecognizer:
         for idx, crop_img in enumerate(preview_crops, start=1):
             cv2.imwrite(str(profile_dir / f"sample_{idx:02d}.png"), crop_img)
         (profile_dir / ".emb_v2").write_text("v2", encoding="utf-8")
+        (profile_dir / ".emb_v3").write_text("v3", encoding="utf-8")
 
         profile_meta = {
             "profile_id": profile_id,

@@ -235,3 +235,47 @@ def test_shoot_gesture_detector_upward_recoil_triggers_shoot() -> None:
         results.append(det.process_frame(frm, timestamp=10.0 + idx * 0.08))
 
     assert any(r.detected and r.gesture == "SHOOT" for r in results)
+
+
+def test_hand_copy_tracker_masks_face_and_tracks_left_right_both() -> None:
+    from vision.emma_vision import HandCopyTracker
+
+    tracker = HandCopyTracker()
+    cv2 = emma_vision.cv2
+    face_boxes = [(120, 40, 80, 80)]
+
+    # Frame 0 baseline
+    f0 = np.zeros((240, 320, 3), dtype=np.uint8)
+    assert tracker.process_frame(f0, faces=face_boxes) == (None, [])
+
+    # Motion ONLY inside face region -> must NOT trigger hand motion
+    f_face = f0.copy()
+    cv2.rectangle(f_face, (130, 50), (190, 110), (255, 255, 255), -1)
+    side_face, boxes_face = tracker.process_frame(f_face, faces=face_boxes)
+    assert side_face is None
+    assert boxes_face == []
+
+    # 2 consecutive frames with left hand motion (x < 0.45 * 320) -> LEFT
+    for x in (20, 40):
+        frm = np.zeros((240, 320, 3), dtype=np.uint8)
+        cv2.rectangle(frm, (x, 120), (x + 40, 175), (255, 255, 255), -1)
+        side, boxes = tracker.process_frame(frm, faces=face_boxes)
+    assert side == "LEFT"
+    assert len(boxes) == 1
+
+    # Transition to right hand motion (1 transition frame + 2 stable frames -> RIGHT)
+    for x in (220, 240, 260):
+        frm = np.zeros((240, 320, 3), dtype=np.uint8)
+        cv2.rectangle(frm, (x, 120), (x + 40, 175), (255, 255, 255), -1)
+        side, boxes = tracker.process_frame(frm, faces=face_boxes)
+    assert side == "RIGHT"
+    assert len(boxes) == 1
+
+    # Transition to both hands moving -> BOTH
+    for offset in (0, 15, 30):
+        frm = np.zeros((240, 320, 3), dtype=np.uint8)
+        cv2.rectangle(frm, (20 + offset, 120), (60 + offset, 175), (255, 255, 255), -1)
+        cv2.rectangle(frm, (250 - offset, 120), (290 - offset, 175), (255, 255, 255), -1)
+        side, boxes = tracker.process_frame(frm, faces=face_boxes)
+    assert side == "BOTH"
+    assert len(boxes) == 2

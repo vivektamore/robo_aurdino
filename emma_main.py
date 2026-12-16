@@ -655,6 +655,7 @@ class EmmaCommandDispatcher:
         allow_head_greeting: bool = False,
         primary_face_x_ratio: Optional[float] = None,
         force_greet: bool = False,
+        allow_hand_greeting: bool = True,
     ) -> Optional[str]:
         """Update emotion/OLED on face detection and greet registered users with cooldown."""
         cleaned_names = [
@@ -749,6 +750,13 @@ class EmmaCommandDispatcher:
             connection_status="ONLINE" if self._is_connected() else "OFFLINE",
             operating_mode="GREET",
         )
+        if allow_hand_greeting:
+            self.maybe_wave_greeting()
+            self.face_engine.set_voice_state("HELLO", emotion="happy", gaze=gaze, sync_now=False)
+            self._safe_update_display(
+                connection_status="ONLINE" if self._is_connected() else "OFFLINE",
+                operating_mode="GREET",
+            )
         joined = " and ".join(due_names) if len(due_names) <= 2 else ", ".join(due_names)
         if force_greet:
             return f"Hi {joined}! I can see you."
@@ -831,9 +839,10 @@ class EmmaCommandDispatcher:
         brain: Optional[EmmaBrain] = None,
         max_frames: Optional[int] = None,
     ) -> str:
-        """Follow detected primary face horizontally with OLED gaze and HEAD servo ('copy me')."""
+        """Follow detected face + hand movement with OLED gaze, HEAD, and hand servos ('copy me')."""
         tracking_state = {
             "last_head_move": 0.0,
+            "last_hand_move": 0.0,
             "last_sensor_check": 0.0,
             "last_oled_sync": 0.0,
             "last_gaze": "CENTER",
@@ -952,12 +961,78 @@ class EmmaCommandDispatcher:
             ):
                 pass
 
+        def _on_hand_motion(hand_side: Optional[str]) -> None:
+            if hand_side not in ("LEFT", "RIGHT", "BOTH"):
+                return
+            if (
+                not self._is_connected()
+                or self.movement_controller is None
+                or self._obstacle_blocked
+                or (
+                    self.servo_controller is not None
+                    and self.servo_controller.emergency_stopped
+                )
+            ):
+                return
+
+            now = time.monotonic()
+            if (now - tracking_state["last_hand_move"]) < 1.1:
+                return
+            if (now - tracking_state["last_head_move"]) < 0.25:
+                return
+
+            try:
+                servos = self.movement_controller.get_movement_status().get("servos", {})
+                has_left = "LEFT_HAND" in servos
+                has_right = "RIGHT_HAND" in servos
+                mode_label = "COPY_ME"
+                moved = False
+                if hand_side == "BOTH":
+                    if has_left and has_right:
+                        self.movement_controller.wave_both_hands()
+                        mode_label = "WAVE_BOTH"
+                        moved = True
+                    elif has_left:
+                        self.movement_controller.move_left_hand()
+                        mode_label = "LEFT_HAND"
+                        moved = True
+                    elif has_right:
+                        self.movement_controller.move_right_hand()
+                        mode_label = "RIGHT_HAND"
+                        moved = True
+                elif hand_side == "LEFT" and has_left:
+                    self.movement_controller.move_left_hand()
+                    mode_label = "LEFT_HAND"
+                    moved = True
+                elif hand_side == "RIGHT" and has_right:
+                    self.movement_controller.move_right_hand()
+                    mode_label = "RIGHT_HAND"
+                    moved = True
+
+                if moved:
+                    tracking_state["last_hand_move"] = now
+                    self._safe_update_display(
+                        connection_status="ONLINE",
+                        servo_controller_status=self.movement_controller.get_movement_status(),
+                        operating_mode=mode_label,
+                    )
+            except (
+                MovementConflictError,
+                ServoEmergencyStopError,
+                ServoTimeoutError,
+                ServoControllerError,
+                ArduinoHardwareError,
+            ):
+                pass
+
         try:
             vision = EmmaVision(
                 camera_index=self.camera_index,
                 enable_recognition=True,
-                window_name="EMMA Copy Me - Face Tracking (Press Q to Quit)",
+                window_name="EMMA Copy Me - Head & Hand Tracking (Press Q to Quit)",
                 on_faces_detected=_on_faces,
+                track_hands=True,
+                on_hand_motion=_on_hand_motion,
             )
             if max_frames is None:
                 vision.run()

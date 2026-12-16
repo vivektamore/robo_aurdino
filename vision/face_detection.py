@@ -53,56 +53,74 @@ def recognize_single_snapshot(
 
     capture = start_camera(camera_index=camera_index)
     try:
-        # Read warmup frames so webcam auto-exposure settles before detecting faces.
-        frame = None
-        for idx in range(8):
+        # Read warmup frames so webcam auto-exposure settles, then check up to 3 face-bearing
+        # frames so transient blur on frame 1 does not cause a false Unknown result.
+        best_result: Optional[Dict[str, Any]] = None
+        face_attempts = 0
+        for idx in range(10):
             ok, candidate = capture.read()
-            if ok and candidate is not None:
-                frame = candidate
-                mean_luma = (
-                    float(candidate.mean()) if hasattr(candidate, "mean") else 255.0
-                )
-                if idx >= 2 and mean_luma > 10.0:
-                    break
+            if not ok or candidate is None:
+                continue
+            mean_luma = (
+                float(candidate.mean()) if hasattr(candidate, "mean") else 255.0
+            )
+            if idx < 2 and mean_luma <= 10.0:
+                continue
 
-        if frame is None:
+            faces = active_detector.detect(candidate)
+            if not faces:
+                if best_result is None:
+                    best_result = {
+                        "face_count": 0,
+                        "recognized_names": [],
+                        "unknown_count": 0,
+                        "primary_face_x_ratio": None,
+                        "best_confidence": 0.0,
+                    }
+                continue
+
+            matches = active_recognizer.recognize_faces_in_frame(candidate, faces)
+            recognized_names: List[str] = []
+            unknown_count = 0
+            best_confidence = 0.0
+            for match in matches:
+                best_confidence = max(best_confidence, float(match.get("confidence", 0.0)))
+                if match.get("matched") and match.get("name") != "Unknown":
+                    recognized_names.append(str(match["name"]))
+                else:
+                    unknown_count += 1
+
+            img_w = (
+                int(candidate.shape[1])
+                if hasattr(candidate, "shape") and len(candidate.shape) >= 2
+                else 0
+            )
+            px, _py, pw, _ph = faces[0]
+            x_ratio = ((float(px) + float(pw) / 2.0) / float(img_w)) if img_w > 0 else None
+
+            current = {
+                "face_count": len(faces),
+                "recognized_names": recognized_names,
+                "unknown_count": unknown_count,
+                "primary_face_x_ratio": x_ratio,
+                "best_confidence": round(best_confidence, 4),
+            }
+            if recognized_names:
+                return current
+            if best_result is None or float(current["best_confidence"]) >= float(
+                best_result.get("best_confidence", 0.0)
+            ):
+                best_result = current
+            face_attempts += 1
+            if face_attempts >= 3:
+                break
+
+        if best_result is None:
             return {
                 "face_count": 0,
                 "recognized_names": [],
                 "unknown_count": 0,
             }
-
-        faces = active_detector.detect(frame)
-        if not faces:
-            return {
-                "face_count": 0,
-                "recognized_names": [],
-                "unknown_count": 0,
-                "primary_face_x_ratio": None,
-                "best_confidence": 0.0,
-            }
-
-        matches = active_recognizer.recognize_faces_in_frame(frame, faces)
-        recognized_names: List[str] = []
-        unknown_count = 0
-        best_confidence = 0.0
-        for match in matches:
-            best_confidence = max(best_confidence, float(match.get("confidence", 0.0)))
-            if match.get("matched") and match.get("name") != "Unknown":
-                recognized_names.append(str(match["name"]))
-            else:
-                unknown_count += 1
-
-        img_w = int(frame.shape[1]) if hasattr(frame, "shape") and len(frame.shape) >= 2 else 0
-        px, _py, pw, _ph = faces[0]
-        x_ratio = ((float(px) + float(pw) / 2.0) / float(img_w)) if img_w > 0 else None
-
-        return {
-            "face_count": len(faces),
-            "recognized_names": recognized_names,
-            "unknown_count": unknown_count,
-            "primary_face_x_ratio": x_ratio,
-            "best_confidence": round(best_confidence, 4),
-        }
+        return best_result
     finally:
         stop_camera(capture, destroy_windows=False)

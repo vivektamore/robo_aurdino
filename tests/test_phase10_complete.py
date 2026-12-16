@@ -194,3 +194,50 @@ def test_track_face_copy_me_pulses_continuous_head_servo(
     assert "SERVO_INIT HEAD 9 70 110 70" in fake_port.sent_commands
     assert fake_port.sent_commands.count("SERVO_STOP HEAD") >= 2
     assert dispatcher.face_engine.get_snapshot().gaze == "CENTER"
+
+
+def test_copy_me_tracks_hands_and_recognized_face_waves_automatically(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dispatcher, port = _make_3servo_setup(port=FakePhase9SerialPort())
+
+    # 1. Registered face seen -> greets by name AND waves hand up automatically
+    greet_msg = dispatcher.greet_recognized_faces(
+        recognized_names=["Vivek"],
+        unknown_count=0,
+        allow_head_greeting=True,
+    )
+    assert greet_msg == "Hi Vivek! Welcome back!"
+    assert any(c.startswith("SERVO_MOVE LEFT_HAND ") for c in port.sent_commands)
+
+    # 2. Copy-me mode mirrors both head AND left/right/both hand movement
+    port.sent_commands.clear()
+    clock = {"t": 50.0}
+    monkeypatch.setattr(emma_main.time, "monotonic", lambda: clock["t"])
+
+    class FakeHeadAndHandVision:
+        def __init__(self, **kwargs: Any) -> None:
+            self.cb = kwargs.get("on_faces_detected")
+            self.hand_cb = kwargs.get("on_hand_motion")
+            assert kwargs.get("track_hands") is True
+            assert callable(self.hand_cb)
+
+        def run(self) -> int:
+            # Face on left -> HEAD turns left
+            self.cb(["Vivek"], 0, 0.20)
+            # Advance past cooldowns and signal LEFT, RIGHT, BOTH hand motions
+            clock["t"] += 1.5
+            self.hand_cb("LEFT")
+            clock["t"] += 1.5
+            self.hand_cb("RIGHT")
+            clock["t"] += 1.5
+            self.hand_cb("BOTH")
+            return 4
+
+    monkeypatch.setattr(emma_main, "EmmaVision", FakeHeadAndHandVision)
+
+    reply = dispatcher.track_face_copy_me()
+    assert reply == "Stopped copying your face movement."
+    assert any(c.startswith("SERVO_MOVE HEAD ") for c in port.sent_commands)
+    assert any(c.startswith("SERVO_MOVE LEFT_HAND ") for c in port.sent_commands)
+    assert any(c.startswith("SERVO_MOVE RIGHT_HAND ") for c in port.sent_commands)

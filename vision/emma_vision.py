@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Callable, List, Optional, Sequence, Tuple
 
 import cv2
+import numpy as np
 
 from config.settings import EmmaSettings, load_settings
 from vision.face_recognition import FaceRecognizer
@@ -249,6 +250,132 @@ def annotate_frame(
     return annotated
 
 
+class HandCopyTracker:
+    """Detect left/right/both hand motion outside face regions for copy-me mode."""
+
+    def __init__(self) -> None:
+        self._prev_gray: Optional[np.ndarray] = None
+        self._last_raw_side: Optional[str] = None
+        self._stable_frames: int = 0
+
+    def reset(self) -> None:
+        self._prev_gray = None
+        self._last_raw_side = None
+        self._stable_frames = 0
+
+    def process_frame(
+        self,
+        frame: Any,
+        faces: Sequence[FaceBox] = (),
+    ) -> Tuple[Optional[str], List[FaceBox]]:
+        """Return confirmed side ('LEFT'/'RIGHT'/'BOTH'/None) and active motion boxes."""
+        if frame is None or not isinstance(frame, np.ndarray) or frame.size == 0:
+            return None, []
+
+        gray = (
+            cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            if frame.ndim == 3
+            else frame.copy()
+        )
+        height, width = gray.shape[:2]
+        frame_area = max(1, height * width)
+        blurred = cv2.GaussianBlur(gray, (15, 15), 0)
+
+        if self._prev_gray is None or self._prev_gray.shape != blurred.shape:
+            self._prev_gray = blurred
+            return None, []
+
+        delta = cv2.absdiff(self._prev_gray, blurred)
+        self._prev_gray = blurred
+
+        _, thresh = cv2.threshold(delta, 24, 255, cv2.THRESH_BINARY)
+        # Mask detected face regions (and neck margin) so head motion never triggers hand moves.
+        for fx, fy, fw, fh in faces:
+            pad_x = max(8, int(round(fw * 0.25)))
+            pad_top = max(8, int(round(fh * 0.20)))
+            pad_bot = max(12, int(round(fh * 0.40)))
+            x1 = max(0, int(fx) - pad_x)
+            y1 = max(0, int(fy) - pad_top)
+            x2 = min(width, int(fx + fw) + pad_x)
+            y2 = min(height, int(fy + fh) + pad_bot)
+            if x2 > x1 and y2 > y1:
+                thresh[y1:y2, x1:x2] = 0
+
+        kernel = np.ones((3, 3), dtype=np.uint8)
+        dilated = cv2.dilate(thresh, kernel, iterations=2)
+        contours, _ = cv2.findContours(dilated, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+
+        min_area = max(240, int(frame_area * 0.010))
+        max_area = int(frame_area * 0.40)
+
+        left_best: Optional[Tuple[float, FaceBox]] = None
+        right_best: Optional[Tuple[float, FaceBox]] = None
+        total_motion_area = 0.0
+        for contour in contours:
+            area = float(cv2.contourArea(contour))
+            if area < min_area or area > max_area:
+                continue
+            total_motion_area += area
+            bx, by, bw, bh = (int(v) for v in cv2.boundingRect(contour))
+            cx = bx + (bw // 2)
+            box = (bx, by, bw, bh)
+            if cx < width * 0.45:
+                if left_best is None or area > left_best[0]:
+                    left_best = (area, box)
+            elif cx > width * 0.55:
+                if right_best is None or area > right_best[0]:
+                    right_best = (area, box)
+
+        # Ignore full-frame lighting changes or camera shakes.
+        if total_motion_area > frame_area * 0.45:
+            self._last_raw_side = None
+            self._stable_frames = 0
+            return None, []
+
+        boxes: List[FaceBox] = []
+        raw_side: Optional[str] = None
+        if left_best is not None and right_best is not None:
+            raw_side = "BOTH"
+            boxes = [left_best[1], right_best[1]]
+        elif left_best is not None:
+            raw_side = "LEFT"
+            boxes = [left_best[1]]
+        elif right_best is not None:
+            raw_side = "RIGHT"
+            boxes = [right_best[1]]
+
+        if raw_side is not None and raw_side == self._last_raw_side:
+            self._stable_frames += 1
+        else:
+            self._last_raw_side = raw_side
+            self._stable_frames = 1 if raw_side is not None else 0
+
+        confirmed = raw_side if (raw_side is not None and self._stable_frames >= 2) else None
+        return confirmed, boxes
+
+
+def _draw_hand_overlay(
+    annotated: Any,
+    hand_boxes: Sequence[FaceBox],
+    hand_side: Optional[str],
+) -> Any:
+    """Draw tracked hand motion boxes onto an already-annotated preview frame."""
+    for hx, hy, hw, hh in hand_boxes:
+        cv2.rectangle(annotated, (hx, hy), (hx + hw, hy + hh), (255, 180, 0), 2)
+    if hand_side:
+        cv2.putText(
+            annotated,
+            f"Hand tracking: {hand_side}",
+            (12, 88),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.6,
+            (255, 220, 0),
+            2,
+            cv2.LINE_AA,
+        )
+    return annotated
+
+
 class EmmaVision:
     """Manages EMMA's built-in laptop camera and Haar Cascade face detection."""
 
@@ -261,6 +388,8 @@ class EmmaVision:
         recognizer: Optional[FaceRecognizer] = None,
         enable_recognition: bool = True,
         on_faces_detected: Optional[Callable[[List[str], int, Optional[float]], None]] = None,
+        track_hands: bool = False,
+        on_hand_motion: Optional[Callable[[Optional[str]], None]] = None,
     ) -> None:
         self.settings = settings if settings is not None else load_settings()
         self.camera_index = (
@@ -271,9 +400,15 @@ class EmmaVision:
         self._capture: Optional[Any] = None
         self._face_detector: Optional[Any] = None
         self._on_faces_detected = on_faces_detected
+        self._on_hand_motion = on_hand_motion
+        self._hand_tracker: Optional[HandCopyTracker] = (
+            HandCopyTracker() if track_hands else None
+        )
         self._last_recognized_names: List[str] = []
         self._last_unknown_count: int = 0
         self._last_primary_x_ratio: Optional[float] = None
+        self._last_hand_side: Optional[str] = None
+        self._last_hand_boxes: List[FaceBox] = []
         self._recognizer: Optional[FaceRecognizer] = (
             recognizer
             if recognizer is not None
@@ -334,16 +469,32 @@ class EmmaVision:
         self._last_recognized_names = recognized_names
         self._last_unknown_count = unknown_count
 
+        if self._hand_tracker is not None:
+            hand_side, hand_boxes = self._hand_tracker.process_frame(frame, faces=faces)
+            self._last_hand_side = hand_side
+            self._last_hand_boxes = hand_boxes
+        else:
+            self._last_hand_side = None
+            self._last_hand_boxes = []
+
         annotated = annotate_frame(frame, faces, labels=labels)
+        if self._hand_tracker is not None:
+            annotated = _draw_hand_overlay(
+                annotated,
+                self._last_hand_boxes,
+                self._last_hand_side,
+            )
         return annotated, faces
 
     def run(
         self,
         max_frames: Optional[int] = None,
         on_faces_detected: Optional[Callable[[List[str], int, Optional[float]], None]] = None,
+        on_hand_motion: Optional[Callable[[Optional[str]], None]] = None,
     ) -> int:
         """Run the single live camera capture loop until 'Q' is pressed."""
         callback = on_faces_detected if on_faces_detected is not None else self._on_faces_detected
+        hand_callback = on_hand_motion if on_hand_motion is not None else self._on_hand_motion
         frame_count = 0
         try:
             capture = self.start_camera()
@@ -375,6 +526,11 @@ class EmmaVision:
                             self._last_unknown_count,
                             self._last_primary_x_ratio,
                         )
+                    except Exception:
+                        pass
+                if callable(hand_callback) and self._last_hand_side is not None:
+                    try:
+                        hand_callback(self._last_hand_side)
                     except Exception:
                         pass
 
