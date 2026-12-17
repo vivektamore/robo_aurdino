@@ -273,3 +273,103 @@ def test_brief_mic_noise_burst_logs_warning_and_returns_none(monkeypatch) -> Non
     )
     assert v.listen_microphone() is None
     assert any("Ignored brief noise burst" in line for line in printed)
+
+
+def test_prepare_audio_for_stt_rejects_silence_and_boosts_quiet_clips() -> None:
+    import numpy as np
+    import speech_recognition as sr
+
+    v = EmmaVoice(
+        settings=EmmaSettings(),
+        tts_engine=FakeTTSEngine(),
+        print_fn=lambda _: None,
+    )
+
+    # Dead silence (peak < 70) -> skipped immediately without calling STT API
+    silent_pcm = np.full(4000, 10, dtype=np.int16).tobytes()
+    assert v._prepare_audio_for_stt(sr.AudioData(silent_pcm, 16000, 2)) is None
+
+    # Quiet USB mic speech (peak = 500) -> amplified cleanly without clipping
+    quiet_pcm = (np.sin(np.linspace(0.0, 20.0, 4000)) * 500.0).astype(np.int16).tobytes()
+    boosted = v._prepare_audio_for_stt(sr.AudioData(quiet_pcm, 16000, 2))
+    assert boosted is not None
+    boosted_pcm = np.frombuffer(boosted.get_raw_data(), dtype=np.int16)
+    assert int(np.max(np.abs(boosted_pcm))) >= 5000
+
+
+def test_ambient_noise_phrase_limit_hang_raises_threshold_and_openai_stt(
+    monkeypatch,
+) -> None:
+    import numpy as np
+    import speech_recognition as sr
+
+    class FakeSource:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    class FakeTranscriptions:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def create(self, **kwargs):
+            self.calls += 1
+            return type("Resp", (), {"text": "wave left hand"})()
+
+    class FakeAudioClient:
+        def __init__(self) -> None:
+            self.audio = type("Audio", (), {"transcriptions": FakeTranscriptions()})()
+
+    monkeypatch.setattr(sr, "Microphone", lambda device_index=None: FakeSource())
+
+    # 1. OpenAI STT fast path used when OPENAI_API_KEY + real sr.Recognizer are active
+    rec = sr.Recognizer()
+    audible_pcm = (np.sin(np.linspace(0.0, 30.0, 16000)) * 1200.0).astype(np.int16).tobytes()
+    monkeypatch.setattr(
+        rec,
+        "listen",
+        lambda source, timeout=None, phrase_time_limit=None: sr.AudioData(audible_pcm, 16000, 2),
+    )
+    v = EmmaVoice(
+        settings=EmmaSettings(
+            openai_api_key="sk-test-1234567890",
+            voice_input_mode="voice",
+            voice_energy_threshold=300.0,
+            voice_phrase_limit=7,
+        ),
+        recognizer=rec,
+        tts_engine=FakeTTSEngine(),
+        print_fn=lambda _: None,
+    )
+    v._stt_client = FakeAudioClient()
+    assert v.listen_microphone() == "wave left hand"
+    assert v._stt_client.audio.transcriptions.calls == 1
+
+    # 2. If full phrase_limit clip fails with UnknownValueError, threshold increases automatically
+    long_noisy_pcm = (np.sin(np.linspace(0.0, 60.0, 16000 * 7)) * 400.0).astype(np.int16).tobytes()
+    rec_hang = sr.Recognizer()
+    rec_hang.energy_threshold = 300
+    monkeypatch.setattr(
+        rec_hang,
+        "listen",
+        lambda source, timeout=None, phrase_time_limit=None: sr.AudioData(long_noisy_pcm, 16000, 2),
+    )
+
+    def raise_unknown(*args, **kwargs):
+        raise sr.UnknownValueError()
+
+    monkeypatch.setattr(rec_hang, "recognize_google", raise_unknown)
+    v_hang = EmmaVoice(
+        settings=EmmaSettings(
+            voice_input_mode="voice",
+            voice_energy_threshold=300.0,
+            voice_phrase_limit=7,
+        ),
+        recognizer=rec_hang,
+        tts_engine=FakeTTSEngine(),
+        print_fn=lambda _: None,
+    )
+    assert v_hang.listen_microphone() is None
+    assert rec_hang.energy_threshold == 420

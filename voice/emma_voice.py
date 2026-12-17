@@ -496,15 +496,17 @@ class EmmaVoice:
         self._tts_custom_injected = tts_engine is not None
         self._tts_failed = False
         self._mic_calibrated = False
+        self._validated_mic_index: Optional[int] = None
+        self._stt_client: Optional[Any] = None
         self._last_spoke_at = 0.0
         self._input_fn = input_fn
         self._print_fn = print_fn
         self._on_state_change = on_state_change
 
         if recognizer is None:
-            self._recognizer.pause_threshold = 0.85
-            self._recognizer.phrase_threshold = 0.25
-            self._recognizer.non_speaking_duration = 0.50
+            self._recognizer.pause_threshold = 0.55
+            self._recognizer.phrase_threshold = 0.20
+            self._recognizer.non_speaking_duration = 0.35
             self._recognizer.dynamic_energy_threshold = False
 
     def _notify_state(self, state: str) -> None:
@@ -670,6 +672,7 @@ class EmmaVoice:
         if (
             self.settings.voice_mic_index is not None
             and isinstance(self._recognizer, sr.Recognizer)
+            and self._validated_mic_index != self.settings.voice_mic_index
         ):
             input_mics = list_microphones()
             if input_mics and self.settings.voice_mic_index not in {
@@ -680,14 +683,16 @@ class EmmaVoice:
                     f"VOICE_MIC_INDEX={self.settings.voice_mic_index} is an output or "
                     f"unavailable device. Pick a valid input mic index: {choices}"
                 )
+            self._validated_mic_index = self.settings.voice_mic_index
 
         try:
             with sr.Microphone(device_index=self.settings.voice_mic_index) as source:
                 fixed_threshold = getattr(self.settings, "voice_energy_threshold", None)
                 current_threshold = getattr(self._recognizer, "energy_threshold", 300)
                 if fixed_threshold is not None:
-                    self._recognizer.energy_threshold = int(fixed_threshold)
-                    self._mic_calibrated = True
+                    if not self._mic_calibrated:
+                        self._recognizer.energy_threshold = int(fixed_threshold)
+                        self._mic_calibrated = True
                 elif not self._mic_calibrated or current_threshold > 1200:
                     self._print_fn("EMMA: Adjusting for background noise... please wait.")
                     self._recognizer.adjust_for_ambient_noise(source, duration=0.4)
@@ -724,6 +729,7 @@ class EmmaVoice:
                 f"Failed to capture audio from microphone: {exc}"
             ) from exc
 
+        clip_seconds = 0.0
         raw_fn = getattr(audio, "get_raw_data", None)
         sr_rate = getattr(audio, "sample_rate", None)
         sr_width = getattr(audio, "sample_width", None)
@@ -743,11 +749,25 @@ class EmmaVoice:
                 time.sleep(0.2)
                 return None
 
+        prepared_audio = self._prepare_audio_for_stt(audio)
+        if prepared_audio is None:
+            self._notify_state("WAITING")
+            self._print_fn("[Voice] Audio too quiet to recognize; check microphone gain/index.")
+            return None
+
+        if isinstance(self._recognizer, sr.Recognizer) and self.settings.has_openai_api_key():
+            openai_text = self._transcribe_with_openai(prepared_audio)
+            if openai_text is not None:
+                cleaned = openai_text.strip()
+                if cleaned:
+                    self._print_fn(f"You (voice): {cleaned}")
+                    return cleaned
+
         try:
             recognize_google = getattr(self._recognizer, "recognize_google")
             transcript = str(
                 recognize_google(
-                    audio,
+                    prepared_audio,
                     language=self.settings.voice_language,
                 )
             )
@@ -756,8 +776,19 @@ class EmmaVoice:
                 self._print_fn(f"You (voice): {cleaned}")
             return cleaned or None
         except sr.UnknownValueError:
-            if getattr(self._recognizer, "energy_threshold", 300) > 1200:
+            cur_th = getattr(self._recognizer, "energy_threshold", 300)
+            if cur_th > 1200:
                 self._mic_calibrated = False
+            elif (
+                clip_seconds >= max(5.0, float(self.settings.voice_phrase_limit) - 0.8)
+                and isinstance(cur_th, (int, float))
+            ):
+                new_th = min(950, int(cur_th) + 120)
+                self._recognizer.energy_threshold = new_th
+                self._print_fn(
+                    f"[Voice] Ambient noise held recording open ({clip_seconds:.1f}s); "
+                    f"raised threshold to {new_th}."
+                )
             self._notify_state("CONFUSED")
             self._print_fn("[Voice] Sorry, I could not understand what was said.")
             return None
@@ -765,6 +796,77 @@ class EmmaVoice:
             raise EmmaVoiceError(
                 f"Speech recognition service failed (check internet connection): {exc}"
             ) from exc
+
+    def _prepare_audio_for_stt(self, audio: Any) -> Any:
+        """Reject dead silence and gently boost quiet microphone clips before STT."""
+        raw_fn = getattr(audio, "get_raw_data", None)
+        sr_rate = getattr(audio, "sample_rate", None)
+        sr_width = getattr(audio, "sample_width", None)
+        if not callable(raw_fn) or not isinstance(sr_rate, int) or sr_width != 2:
+            return audio
+
+        try:
+            pcm = np.frombuffer(raw_fn(), dtype=np.int16)
+        except Exception:
+            return audio
+        if pcm.size == 0:
+            return None
+
+        peak = int(np.max(np.abs(pcm)))
+        if peak < 70:
+            return None
+
+        if peak < 6000:
+            gain = min(12.0, 14000.0 / float(peak))
+            boosted = np.clip(np.round(pcm.astype(np.float32) * gain), -32767.0, 32767.0)
+            return sr.AudioData(boosted.astype(np.int16).tobytes(), sr_rate, 2)
+        return audio
+
+    def _transcribe_with_openai(self, audio: Any) -> Optional[str]:
+        """Use OpenAI audio transcription when OPENAI_API_KEY is available."""
+        wav_fn = getattr(audio, "get_wav_data", None)
+        if not callable(wav_fn):
+            return None
+        try:
+            from openai import OpenAI
+
+            if self._stt_client is None:
+                self._stt_client = OpenAI(
+                    api_key=self.settings.openai_api_key,
+                    timeout=8.0,
+                )
+            wav_bytes = wav_fn(convert_rate=16000, convert_width=2)
+            lang_raw = (self.settings.voice_language or "en").strip().lower()
+            lang_iso = lang_raw.split("-")[0] if lang_raw else "en"
+            prompt_hint = (
+                "EMMA robot voice commands: wave left hand, wave right hand, wave both hands, "
+                "look left, look right, copy me, open camera, hands up, bang, stone paper scissors, "
+                "what is the weather, sing a song, register my face, who am I, stop Emma."
+            )
+            for model_name in ("gpt-4o-mini-transcribe", "whisper-1"):
+                try:
+                    resp = self._stt_client.audio.transcriptions.create(
+                        model=model_name,
+                        file=("speech.wav", wav_bytes, "audio/wav"),
+                        language=lang_iso,
+                        prompt=prompt_hint,
+                        temperature=0.0,
+                    )
+                    text = str(getattr(resp, "text", resp) or "").strip()
+                    lowered = text.lower().strip(".!?, ")
+                    if lowered in (
+                        "",
+                        "thanks for watching",
+                        "thank you for watching",
+                        "subtitles by",
+                    ):
+                        return ""
+                    return text
+                except Exception:
+                    continue
+        except Exception:
+            return None
+        return None
 
     def listen_text(self, prompt: str = "You (type): ") -> Optional[str]:
         """Read a line of text input as a microphone-free fallback."""
