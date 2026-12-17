@@ -483,7 +483,7 @@ class EmmaVoice:
     def __init__(
         self,
         settings: Optional[EmmaSettings] = None,
-        recognizer: Optional[sr.Recognizer] = None,
+        recognizer: Optional[Any] = None,
         tts_engine: Optional[Any] = None,
         input_fn: Callable[[str], str] = input,
         print_fn: Callable[[str], None] = print,
