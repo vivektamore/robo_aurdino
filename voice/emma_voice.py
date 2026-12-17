@@ -525,14 +525,17 @@ class EmmaVoice:
             return None
 
         try:
-            engine = pyttsx3.init()
+            engine: Any = pyttsx3.init()
             try:
-                voices = engine.getProperty("voices") or []
-                for v in voices:
-                    name = f"{getattr(v, 'name', '')} {getattr(v, 'id', '')}".lower()
-                    if any(tok in name for tok in ("zira", "hazel", "heera", "female")):
-                        engine.setProperty("voice", v.id)
-                        break
+                voices: Any = engine.getProperty("voices") or []
+                if isinstance(voices, (list, tuple)):
+                    for v in voices:
+                        name = f"{getattr(v, 'name', '')} {getattr(v, 'id', '')}".lower()
+                        if any(tok in name for tok in ("zira", "hazel", "heera", "female")):
+                            voice_id = getattr(v, "id", None)
+                            if voice_id is not None:
+                                engine.setProperty("voice", voice_id)
+                            break
             except Exception:
                 pass
             base_rate = self.settings.voice_tts_rate
