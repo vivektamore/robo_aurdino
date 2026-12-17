@@ -294,7 +294,7 @@ def test_prepare_audio_for_stt_rejects_silence_and_boosts_quiet_clips() -> None:
     boosted = v._prepare_audio_for_stt(sr.AudioData(quiet_pcm, 16000, 2))
     assert boosted is not None
     boosted_pcm = np.frombuffer(boosted.get_raw_data(), dtype=np.int16)
-    assert int(np.max(np.abs(boosted_pcm))) >= 5000
+    assert int(np.max(np.abs(boosted_pcm))) >= 4500
 
 
 def test_ambient_noise_phrase_limit_hang_raises_threshold_and_openai_stt(
@@ -311,20 +311,31 @@ def test_ambient_noise_phrase_limit_hang_raises_threshold_and_openai_stt(
             return False
 
     class FakeTranscriptions:
-        def __init__(self) -> None:
+        def __init__(self, reply_text: str = "wave left hand", no_speech_prob: float = 0.05) -> None:
             self.calls = 0
+            self.reply_text = reply_text
+            self.no_speech_prob = no_speech_prob
+            self.last_kwargs = {}
 
         def create(self, **kwargs):
             self.calls += 1
-            return type("Resp", (), {"text": "wave left hand"})()
+            self.last_kwargs = kwargs
+            return {
+                "text": self.reply_text,
+                "segments": [{"no_speech_prob": self.no_speech_prob, "avg_logprob": -0.2}],
+            }
 
     class FakeAudioClient:
-        def __init__(self) -> None:
-            self.audio = type("Audio", (), {"transcriptions": FakeTranscriptions()})()
+        def __init__(self, reply_text: str = "wave left hand", no_speech_prob: float = 0.05) -> None:
+            self.audio = type(
+                "Audio",
+                (),
+                {"transcriptions": FakeTranscriptions(reply_text, no_speech_prob)},
+            )()
 
     monkeypatch.setattr(sr, "Microphone", lambda device_index=None: FakeSource())
 
-    # 1. OpenAI STT fast path used when OPENAI_API_KEY + real sr.Recognizer are active
+    # 1. OpenAI STT fast path uses whisper-1 without prompt echo
     rec = sr.Recognizer()
     audible_pcm = (np.sin(np.linspace(0.0, 30.0, 16000)) * 1200.0).astype(np.int16).tobytes()
     monkeypatch.setattr(
@@ -346,6 +357,16 @@ def test_ambient_noise_phrase_limit_hang_raises_threshold_and_openai_stt(
     v._stt_client = FakeAudioClient()
     assert v.listen_microphone() == "wave left hand"
     assert v._stt_client.audio.transcriptions.calls == 1
+    assert "prompt" not in v._stt_client.audio.transcriptions.last_kwargs
+
+    # 1b. High no_speech_prob hallucination is rejected cleanly instead of sending fake text
+    v._stt_client = FakeAudioClient(reply_text="Don't hide love", no_speech_prob=0.82)
+    monkeypatch.setattr(
+        rec,
+        "recognize_google",
+        lambda *a, **kw: (_ for _ in ()).throw(AssertionError("Should not fall back on rejected noise")),
+    )
+    assert v.listen_microphone() is None
 
     # 2. If full phrase_limit clip fails with UnknownValueError, threshold increases automatically
     long_noisy_pcm = (np.sin(np.linspace(0.0, 60.0, 16000 * 7)) * 400.0).astype(np.int16).tobytes()

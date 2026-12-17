@@ -665,7 +665,7 @@ class EmmaVoice:
         Raises EmmaVoiceError on speech recognition service/network failures.
         """
         if self._last_spoke_at > 0.0:
-            settle_remaining = 0.35 - (time.monotonic() - self._last_spoke_at)
+            settle_remaining = 0.55 - (time.monotonic() - self._last_spoke_at)
             if settle_remaining > 0.0:
                 time.sleep(settle_remaining)
 
@@ -762,6 +762,8 @@ class EmmaVoice:
                 if cleaned:
                     self._print_fn(f"You (voice): {cleaned}")
                     return cleaned
+                self._notify_state("WAITING")
+                return None
 
         try:
             recognize_google = getattr(self._recognizer, "recognize_google")
@@ -813,17 +815,18 @@ class EmmaVoice:
             return None
 
         peak = int(np.max(np.abs(pcm)))
-        if peak < 70:
+        rms = float(np.sqrt(np.mean(pcm.astype(np.float32) ** 2)))
+        if peak < 200 or rms < 40.0:
             return None
 
         if peak < 6000:
-            gain = min(12.0, 14000.0 / float(peak))
+            gain = min(10.0, 12000.0 / float(peak))
             boosted = np.clip(np.round(pcm.astype(np.float32) * gain), -32767.0, 32767.0)
             return sr.AudioData(boosted.astype(np.int16).tobytes(), sr_rate, 2)
         return audio
 
     def _transcribe_with_openai(self, audio: Any) -> Optional[str]:
-        """Use OpenAI audio transcription when OPENAI_API_KEY is available."""
+        """Use OpenAI Whisper transcription with non-speech hallucination filtering."""
         wav_fn = getattr(audio, "get_wav_data", None)
         if not callable(wav_fn):
             return None
@@ -838,35 +841,59 @@ class EmmaVoice:
             wav_bytes = wav_fn(convert_rate=16000, convert_width=2)
             lang_raw = (self.settings.voice_language or "en").strip().lower()
             lang_iso = lang_raw.split("-")[0] if lang_raw else "en"
-            prompt_hint = (
-                "EMMA robot voice commands: wave left hand, wave right hand, wave both hands, "
-                "look left, look right, copy me, open camera, hands up, bang, stone paper scissors, "
-                "what is the weather, sing a song, register my face, who am I, stop Emma."
-            )
-            for model_name in ("gpt-4o-mini-transcribe", "whisper-1"):
-                try:
-                    resp = self._stt_client.audio.transcriptions.create(
-                        model=model_name,
-                        file=("speech.wav", wav_bytes, "audio/wav"),
-                        language=lang_iso,
-                        prompt=prompt_hint,
-                        temperature=0.0,
-                    )
-                    text = str(getattr(resp, "text", resp) or "").strip()
-                    lowered = text.lower().strip(".!?, ")
-                    if lowered in (
-                        "",
-                        "thanks for watching",
-                        "thank you for watching",
-                        "subtitles by",
-                    ):
+            try:
+                resp = self._stt_client.audio.transcriptions.create(
+                    model="whisper-1",
+                    file=("speech.wav", wav_bytes, "audio/wav"),
+                    language=lang_iso,
+                    response_format="verbose_json",
+                    temperature=0.0,
+                )
+                segments = (
+                    resp.get("segments")
+                    if isinstance(resp, dict)
+                    else getattr(resp, "segments", None)
+                )
+                if segments:
+                    no_speech_probs = [
+                        float(
+                            seg.get("no_speech_prob", 0.0)
+                            if isinstance(seg, dict)
+                            else getattr(seg, "no_speech_prob", 0.0)
+                        )
+                        for seg in segments
+                    ]
+                    avg_logprobs = [
+                        float(
+                            seg.get("avg_logprob", 0.0)
+                            if isinstance(seg, dict)
+                            else getattr(seg, "avg_logprob", 0.0)
+                        )
+                        for seg in segments
+                    ]
+                    if all(p > 0.55 for p in no_speech_probs) or all(lp < -1.15 for lp in avg_logprobs):
                         return ""
-                    return text
-                except Exception:
-                    continue
+
+                raw_text = (
+                    resp.get("text", "")
+                    if isinstance(resp, dict)
+                    else getattr(resp, "text", resp)
+                )
+                text = str(raw_text or "").strip()
+                lowered = text.lower().strip(".!?, ")
+                if lowered in (
+                    "",
+                    "thanks for watching",
+                    "thank you for watching",
+                    "subtitles by",
+                    "you",
+                ):
+                    return ""
+                return text
+            except Exception:
+                return None
         except Exception:
             return None
-        return None
 
     def listen_text(self, prompt: str = "You (type): ") -> Optional[str]:
         """Read a line of text input as a microphone-free fallback."""
