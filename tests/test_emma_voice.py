@@ -360,7 +360,7 @@ def test_ambient_noise_phrase_limit_hang_raises_threshold_and_openai_stt(
     assert "prompt" not in v._stt_client.audio.transcriptions.last_kwargs
 
     # 1b. High no_speech_prob hallucination is rejected cleanly instead of sending fake text
-    v._stt_client = FakeAudioClient(reply_text="Don't hide love", no_speech_prob=0.82)
+    v._stt_client = FakeAudioClient(reply_text="Don't hide love", no_speech_prob=0.90)
     monkeypatch.setattr(
         rec,
         "recognize_google",

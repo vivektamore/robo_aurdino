@@ -896,7 +896,7 @@ class EmmaVoice:
                         )
                         for seg in segments
                     ]
-                    if all(p > 0.55 for p in no_speech_probs) or all(lp < -1.15 for lp in avg_logprobs):
+                    if all(p > 0.85 for p in no_speech_probs):
                         return ""
 
                 raw_text = (
