@@ -1442,7 +1442,7 @@ class EmmaCommandDispatcher:
 
         lowered = user_text.strip().lower()
         wants_play = (
-            lowered.startswith("play ")
+            "play " in lowered
             or " local song" in lowered
             or " my song" in lowered
             or " bajao" in lowered
@@ -1547,6 +1547,11 @@ class EmmaCommandDispatcher:
             "any song can sing for me",
             "play a song",
             "play any song",
+            "play the song",
+            "play the any song",
+            "i want to play a song",
+            "i want to play any song",
+            "i want to play the any song",
             "play music",
             "sing and dance",
             "dance",

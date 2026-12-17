@@ -78,8 +78,8 @@ def extract_song_query(user_text: str) -> str:
 
     lead_patterns = (
         r"^(?:hey\s+emma|ok\s+emma|emma)\s+",
-        r"^(?:please|can\s+you|could\s+you|will\s+you|i\s+want\s+you\s+to)\s+",
-        r"^(?:play|sing)(?:\s+me)?(?:\s+(?:the|a|an|any|some|my|local)\s+(?:song|songs|music|track))?\s*",
+        r"^(?:please|can\s+you|could\s+you|will\s+you|i\s+want\s+(?:you\s+)?to|i\s+would\s+like\s+to)\s+",
+        r"^(?:play|sing)(?:\s+me)?(?:\s+(?:(?:the|a|an|any|some|my|local)\s+)+(?:song|songs|music|track))?\s*",
     )
     trail_patterns = (
         r"\s+(?:please|for\s+me)$",

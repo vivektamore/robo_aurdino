@@ -349,9 +349,9 @@ _INTENT_PATTERNS = (
     (
         "SING_SONG",
         (
-            r"^(?:(?:please\s+|can\s+you\s+|will\s+you\s+|i\s+want\s+you\s+to\s+))?sing\b.*$",
+            r"^(?:(?:please|can\s+you|could\s+you|will\s+you|i\s+want\s+(?:you\s+)?to|i\s+would\s+like\s+to)\s+)*sing\b.*$",
             r"^(?:any|some|another|one\s+more|new)\s+song\b.*$",
-            r"^(?:please\s+)?play(?:\s+me)?\s+(?:a\s+|any\s+|some\s+|another\s+|.+?\s+)?(?:song|songs|music)\b.*$",
+            r"^(?:(?:please|can\s+you|could\s+you|will\s+you|i\s+want\s+(?:you\s+)?to|i\s+would\s+like\s+to|let(?:'s|\s+us))\s+)*play(?:\s+me)?\s+(?:(?:the|a|an|any|some|another)\s+)*(?:.+?\s+)?(?:song|songs|music)\b.*$",
             r"^dance(?:\s+for\s+me|\s+and\s+sing)?$",
             r"^(?:koi\s+bhi\s+|ek\s+|aur\s+)?(?:gana|gaana|song|music)\s+(?:gao|gaao|sunao|sunaao|bajao|play\s+karo)\b.*$",
             r"^(?:nach\s+ke\s+dikhao|dance\s+karo)$",

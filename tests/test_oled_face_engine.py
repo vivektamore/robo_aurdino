@@ -672,6 +672,8 @@ def test_sing_song_intent_music_oled_safe_dance_and_obstacle_guard() -> None:
     assert parsed_bday is not None and parsed_bday.intent == "SING_SONG"
     parsed_play = recognize_voice_intent("play a Bollywood song")
     assert parsed_play is not None and parsed_play.intent == "SING_SONG"
+    parsed_want_play = recognize_voice_intent("i want to play the any song")
+    assert parsed_want_play is not None and parsed_want_play.intent == "SING_SONG"
     parsed_topic = recognize_voice_intent("sing a song about stars")
     assert parsed_topic is not None and parsed_topic.intent == "SING_SONG"
 
