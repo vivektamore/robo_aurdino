@@ -762,7 +762,10 @@ class EmmaVoice:
                 if cleaned:
                     self._print_fn(f"You (voice): {cleaned}")
                     return cleaned
+                self._adapt_threshold_on_noise_hang(clip_seconds, audio)
                 self._notify_state("WAITING")
+                self._print_fn("[Voice] Ignored background noise; listening again when quiet.")
+                time.sleep(0.25)
                 return None
 
         try:
@@ -779,18 +782,10 @@ class EmmaVoice:
             return cleaned or None
         except sr.UnknownValueError:
             cur_th = getattr(self._recognizer, "energy_threshold", 300)
-            if cur_th > 1200:
+            if cur_th > 1200 and not getattr(self.settings, "voice_energy_threshold", None):
                 self._mic_calibrated = False
-            elif (
-                clip_seconds >= max(5.0, float(self.settings.voice_phrase_limit) - 0.8)
-                and isinstance(cur_th, (int, float))
-            ):
-                new_th = min(950, int(cur_th) + 120)
-                self._recognizer.energy_threshold = new_th
-                self._print_fn(
-                    f"[Voice] Ambient noise held recording open ({clip_seconds:.1f}s); "
-                    f"raised threshold to {new_th}."
-                )
+            else:
+                self._adapt_threshold_on_noise_hang(clip_seconds, audio)
             self._notify_state("CONFUSED")
             self._print_fn("[Voice] Sorry, I could not understand what was said.")
             return None
@@ -798,6 +793,36 @@ class EmmaVoice:
             raise EmmaVoiceError(
                 f"Speech recognition service failed (check internet connection): {exc}"
             ) from exc
+
+    def _adapt_threshold_on_noise_hang(self, clip_seconds: float, audio: Any) -> None:
+        """Raise energy_threshold when continuous ambient hum holds listen() open too long."""
+        if clip_seconds < max(4.0, float(self.settings.voice_phrase_limit) - 0.8):
+            return
+        cur_th = getattr(self._recognizer, "energy_threshold", 300)
+        if not isinstance(cur_th, (int, float)):
+            return
+
+        clip_rms = 0.0
+        raw_fn = getattr(audio, "get_raw_data", None)
+        if callable(raw_fn) and getattr(audio, "sample_width", None) == 2:
+            try:
+                pcm = np.frombuffer(raw_fn(), dtype=np.int16)
+                if pcm.size > 0:
+                    clip_rms = float(np.sqrt(np.mean(pcm.astype(np.float32) ** 2)))
+            except Exception:
+                clip_rms = 0.0
+
+        # Jump safely past steady room/USB-hum RMS so the next turn does not spin continuously.
+        bumped = int(cur_th) + 120
+        if clip_rms > float(cur_th):
+            bumped = max(bumped, int(round(clip_rms * 1.35)))
+        new_th = min(2500, bumped)
+        if new_th > int(cur_th):
+            self._recognizer.energy_threshold = new_th
+            self._print_fn(
+                f"[Voice] Ambient noise held recording open ({clip_seconds:.1f}s); "
+                f"raised threshold to {new_th}."
+            )
 
     def _prepare_audio_for_stt(self, audio: Any) -> Any:
         """Reject dead silence and gently boost quiet microphone clips before STT."""

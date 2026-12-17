@@ -394,3 +394,27 @@ def test_ambient_noise_phrase_limit_hang_raises_threshold_and_openai_stt(
     )
     assert v_hang.listen_microphone() is None
     assert rec_hang.energy_threshold == 420
+
+    # 3. Full phrase_limit hum rejected by Whisper also jumps threshold above hum RMS
+    hum_pcm = np.full(16000 * 7, 900, dtype=np.int16).tobytes()
+    rec_hum = sr.Recognizer()
+    rec_hum.energy_threshold = 300
+    monkeypatch.setattr(
+        rec_hum,
+        "listen",
+        lambda source, timeout=None, phrase_time_limit=None: sr.AudioData(hum_pcm, 16000, 2),
+    )
+    v_hum = EmmaVoice(
+        settings=EmmaSettings(
+            openai_api_key="sk-test-1234567890",
+            voice_input_mode="voice",
+            voice_energy_threshold=300.0,
+            voice_phrase_limit=7,
+        ),
+        recognizer=rec_hum,
+        tts_engine=FakeTTSEngine(),
+        print_fn=lambda _: None,
+    )
+    v_hum._stt_client = FakeAudioClient(reply_text="", no_speech_prob=0.9)
+    assert v_hum.listen_microphone() is None
+    assert rec_hum.energy_threshold > 900
